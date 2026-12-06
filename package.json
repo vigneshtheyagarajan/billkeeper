@@ -1,0 +1,51 @@
+{
+  "name": "billkeeper",
+  "version": "0.1.0",
+  "description": "A small subscription billing engine: plans, usage, proration, discounts, tax, invoices and dunning, on SQLite.",
+  "license": "MIT",
+  "author": "Billkeeper contributors",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/example/billkeeper.git"
+  },
+  "homepage": "https://github.com/example/billkeeper#readme",
+  "bugs": {
+    "url": "https://github.com/example/billkeeper/issues"
+  },
+  "keywords": [
+    "billing",
+    "subscriptions",
+    "invoices",
+    "proration",
+    "sqlite"
+  ],
+  "bin": {
+    "billkeeper": "./dist/cli/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run --passWithNoTests",
+    "test:watch": "vitest",
+    "start": "tsx src/cli/index.ts serve",
+    "demo": "tsx examples/demo.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0"
+  }
+}
