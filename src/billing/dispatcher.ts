@@ -38,17 +38,25 @@ const defaultFetcher: Fetcher = async (url, init) => {
 export async function dispatchDue(ctx: Ctx, options: DispatchOptions = {}): Promise<DispatchReport> {
   const fetcher = options.fetcher ?? defaultFetcher;
   const due = ctx.store.dueDeliveries(ctx.clock.now(), options.limit ?? 100);
+  let attempted = 0;
   let delivered = 0;
   let retrying = 0;
   let dead = 0;
   for (const d of due) {
+    // Claimed first: another dispatcher running at the same time (a second process, an overlapping tick) skips it.
+    // If this one dies while sending, the lease runs out and the delivery is tried again (at least once, never lost).
+    if (!ctx.store.claimDelivery(d.id, d.nextAttemptAt, ctx.clock.now() + DELIVERY_LEASE_MS)) continue;
+    attempted += 1;
     const outcome = await deliverOne(ctx, d, fetcher, options);
     if (outcome === "delivered") delivered += 1;
     else if (outcome === "retry") retrying += 1;
     else dead += 1;
   }
-  return { attempted: due.length, delivered, retrying, dead };
+  return { attempted, delivered, retrying, dead };
 }
+
+/** How long a claimed delivery is left alone before it counts as abandoned and may be sent again. */
+export const DELIVERY_LEASE_MS = 2 * 60_000;
 
 async function deliverOne(ctx: Ctx, d: Delivery, fetcher: Fetcher, options: DispatchOptions): Promise<"delivered" | "retry" | "dead"> {
   const hook = ctx.store.getWebhook(d.webhookId);

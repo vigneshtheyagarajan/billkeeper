@@ -195,9 +195,12 @@ export function allocateSigned(total: number, weights: readonly number[]): numbe
     if (total !== 0) throw new ValidationError("cannot split a non-zero amount over weights that add up to zero");
     return weights.map(() => 0);
   }
+  // total x w / sumW, with the denominator made positive: total x w x flip / |sumW|. (Multiplying the total by
+  // flip as well would cancel the flip and give every part the wrong sign when the weights add up to a negative
+  // amount, which is exactly the case of a net credit.)
   const flip = sumW < 0n ? -1n : 1n;
   const sw = sumW * flip;
-  const t = BigInt(total) * flip;
+  const t = BigInt(total);
   const base: bigint[] = [];
   const rem: bigint[] = [];
   let given = 0n;
@@ -208,6 +211,7 @@ export function allocateSigned(total: number, weights: readonly number[]): numbe
     rem.push(p - b * sw);
     given += b;
   }
+  // Each part was floored, so the parts fall short of the total by fewer units than there are parts.
   let left = Number(t - given);
   const order = weights.map((_, i) => i).sort((i, j) => {
     const a = rem[i] as bigint;

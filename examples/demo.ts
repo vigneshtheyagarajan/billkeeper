@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { Billing } from "../src/billing/engine.js";
 import { dispatchDue } from "../src/billing/dispatcher.js";
 import { agingReport, mrrReport } from "../src/billing/reports.js";
+import { formatAmount } from "../src/core/money.js";
 import { renderInvoiceText } from "../src/core/render.js";
 import { FakeGateway } from "../src/gateway/fake.js";
 import { Store } from "../src/storage/store.js";
@@ -99,4 +100,18 @@ console.log(`${report.delivered} delivered to ${hook.url}; first events:`, sent.
 say("reports");
 console.log("MRR:", JSON.stringify(mrrReport(billing.ctx).mrr));
 console.log("events recorded:", store.lastEventSeq());
+
+say("a scheduled change: a second team books 3 seats now and 6 from the next renewal");
+const team2 = billing.createCustomer({ email: "bo@example.com", name: "Bo Example", country: "DE" });
+const bo = (await billing.createSubscription({ customerId: team2.id, planId: plan.id, quantity: 3, trialDays: 0 })).subscription;
+const growth = billing.scheduleChange(bo.id, { atPeriodEnd: true, quantity: 6 });
+console.log(`scheduled ${growth.action.type} to 6 seats for ${new Date(growth.effectiveAt).toISOString().slice(0, 10)} (status ${growth.status})`);
+const upcoming = billing.previewNextInvoice(bo.id);
+console.log(`preview of that renewal: ${upcoming.lines[0]!.description}, total ${formatAmount(upcoming.total, upcoming.currency)} ${upcoming.currency}`);
+clock.set(growth.effectiveAt);
+await billing.runDue();
+const renewed = store.listInvoicesForSubscription(bo.id).at(-1)!;
+console.log(`after the run: the change is ${store.requireScheduledChange(growth.id).status}; invoice ${renewed.number}: ${renewed.lines[0]!.description}, total ${formatAmount(renewed.total, renewed.currency)} ${renewed.currency}`);
+assert.equal(store.requireScheduledChange(growth.id).status, "applied");
+assert.equal(renewed.total, upcoming.total);
 console.log("\nOK");

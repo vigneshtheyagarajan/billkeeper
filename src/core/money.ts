@@ -6,6 +6,7 @@ import { ValidationError } from "../util/errors.js";
  */
 export type Currency = string;
 
+/** An amount in minor units with its currency, for the arithmetic below. Stored amounts are plain integers. */
 export interface Money {
   readonly amount: number;
   readonly currency: Currency;
@@ -19,10 +20,12 @@ export const CURRENCY_EXPONENTS: Readonly<Record<string, number>> = {
   KWD: 3, BHD: 3, OMR: 3, JOD: 3, TND: 3,
 };
 
+/** Whether a three-letter code is one of the supported currencies (CURRENCY_EXPONENTS). */
 export function isSupportedCurrency(code: string): boolean {
   return Object.prototype.hasOwnProperty.call(CURRENCY_EXPONENTS, code);
 }
 
+/** The number of decimals of a currency (2 for EUR, 0 for JPY, 3 for KWD); refuses an unsupported one. */
 export function exponentOf(currency: Currency): number {
   const e = CURRENCY_EXPONENTS[currency];
   if (e === undefined) throw new ValidationError(`currency ${currency} is not supported`, { currency });
@@ -39,6 +42,7 @@ export type RoundingMode =
   | "floor" // toward negative infinity
   | "ceil"; // toward positive infinity
 
+/** Every rounding mode, for validating input. */
 export const ROUNDING_MODES: readonly RoundingMode[] = ["half_up", "half_down", "half_even", "down", "up", "floor", "ceil"];
 
 function checkedNumber(n: bigint, what = "amount"): number {
@@ -70,12 +74,17 @@ export function divRound(n: bigint, d: bigint, mode: RoundingMode): bigint {
   return away ? q + sign : q;
 }
 
+/** A Money value, checked: a whole number of minor units within 2^53 - 1, in a supported currency. */
 export function money(amount: number, currency: Currency): Money {
+  if (Number.isInteger(amount) && !Number.isSafeInteger(amount)) {
+    throw new ValidationError(`an amount is too large to compute exactly (the most is ${Number.MAX_SAFE_INTEGER} minor units)`);
+  }
   if (!Number.isSafeInteger(amount)) throw new ValidationError("a money amount must be a whole number of minor units", { amount });
   exponentOf(currency);
   return { amount, currency };
 }
 
+/** Zero in a currency. */
 export function zero(currency: Currency): Money {
   return money(0, currency);
 }
@@ -86,45 +95,55 @@ function same(a: Money, b: Money): void {
   }
 }
 
+/** a + b, exactly; both in one currency. */
 export function add(a: Money, b: Money): Money {
   same(a, b);
   return money(a.amount + b.amount, a.currency);
 }
 
+/** a - b, exactly; both in one currency. */
 export function sub(a: Money, b: Money): Money {
   same(a, b);
   return money(a.amount - b.amount, a.currency);
 }
 
+/** -a (never -0). */
 export function negate(a: Money): Money {
   return money(a.amount === 0 ? 0 : -a.amount, a.currency);
 }
 
+/** |a|. */
 export function abs(a: Money): Money {
   return a.amount < 0 ? negate(a) : a;
 }
 
+/** Whether the amount is 0. */
 export function isZero(a: Money): boolean {
   return a.amount === 0;
 }
 
+/** Whether the amount is below 0. */
 export function isNegative(a: Money): boolean {
   return a.amount < 0;
 }
 
+/** -1, 0 or 1 as a is less than, equal to or greater than b; both in one currency. */
 export function compare(a: Money, b: Money): -1 | 0 | 1 {
   same(a, b);
   return a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0;
 }
 
+/** The smaller of two amounts in one currency. */
 export function min(a: Money, b: Money): Money {
   return compare(a, b) <= 0 ? a : b;
 }
 
+/** The larger of two amounts in one currency. */
 export function max(a: Money, b: Money): Money {
   return compare(a, b) >= 0 ? a : b;
 }
 
+/** The exact sum of amounts in one currency (added in BigInt; refused past 2^53 - 1). */
 export function sum(items: readonly Money[], currency: Currency): Money {
   let total = 0n;
   for (const m of items) {
@@ -149,6 +168,7 @@ export function times(m: Money, quantity: number): Money {
   return money(checkedNumber(BigInt(m.amount) * BigInt(quantity)), m.currency);
 }
 
+/** Parts per million in 100%: rates and percentages are stored as integers of this scale (19% is 190000). */
 export const PPM = 1_000_000;
 
 /** A percentage, as parts per million of 100%: 1% is 10_000, 8.875% is 88_750. */
@@ -169,6 +189,7 @@ export function percentToPpm(percent: string | number): number {
   return ppm;
 }
 
+/** Parts per million as a percentage string: 88750 -> "8.875". The inverse of percentToPpm. */
 export function ppmToPercent(ppm: number): string {
   const whole = Math.floor(ppm / 10_000);
   const frac = String(ppm % 10_000).padStart(4, "0").replace(/0+$/, "");
@@ -226,6 +247,7 @@ export function formatAmount(amount: number, currency: Currency): string {
   return `${neg ? "-" : ""}${whole}${frac}`;
 }
 
+/** An amount with its currency code: "12.34 EUR". */
 export function formatMoney(m: Money): string {
   return `${formatAmount(m.amount, m.currency)} ${m.currency}`;
 }

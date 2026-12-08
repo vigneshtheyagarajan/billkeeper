@@ -1,6 +1,7 @@
 export type Level = "debug" | "info" | "warn" | "error";
 const ORDER: Record<Level, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
+/** Where Billkeeper writes operational log lines (`logger` in the Billing options). docs/operations.md lists every message. */
 export interface Logger {
   debug(msg: string, fields?: Record<string, unknown>): void;
   info(msg: string, fields?: Record<string, unknown>): void;
@@ -36,4 +37,5 @@ export function jsonLogger(write: (line: string) => void = (l) => void process.s
   };
 }
 
+/** The default logger: writes nothing. */
 export const silentLogger: Logger = { debug() {}, info() {}, warn() {}, error() {} };

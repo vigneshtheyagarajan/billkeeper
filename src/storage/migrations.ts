@@ -172,4 +172,25 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 4,
+    name: "scheduled subscription changes",
+    // One row per change, kept after it is settled as the record of what happened. A change leaves 'pending' exactly
+    // once (the store's settle is a compare-and-set on status). The partial unique index allows one pending change per
+    // subscription and instant, and is also the index for "this subscription's pending changes in date order".
+    sql: `
+      CREATE TABLE scheduled_changes (
+        id TEXT PRIMARY KEY,
+        subscription_id TEXT NOT NULL REFERENCES subscriptions (id),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'applied', 'skipped', 'canceled')),
+        effective_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        settled_at INTEGER,
+        data TEXT NOT NULL,
+        CHECK ((status = 'pending') = (settled_at IS NULL))
+      );
+      CREATE UNIQUE INDEX scheduled_changes_pending ON scheduled_changes (subscription_id, effective_at) WHERE status = 'pending';
+      CREATE INDEX scheduled_changes_subscription ON scheduled_changes (subscription_id, effective_at, created_at);
+    `,
+  },
 ];

@@ -1,3 +1,4 @@
+import { getChange, listChanges, parseChangeQuery, viewById } from "../billing/change-api.js";
 import { dispatchDue } from "../billing/dispatcher.js";
 import type { Billing } from "../billing/engine.js";
 import { verifyIntegrity } from "../billing/integrity.js";
@@ -7,6 +8,7 @@ import { collectMetrics } from "../billing/metrics.js";
 import { listCurrencies } from "../core/currencies.js";
 import { exportCatalog, importCatalog } from "../billing/catalog.js";
 import { agingReport, mrrReport, overview, revenueReport } from "../billing/reports.js";
+import { mrrForecast, parseForecastQuery } from "../billing/forecast.js";
 import { parseCouponActive } from "../core/discounts.js";
 import { invoicesToCsv, renderInvoiceHtml, renderInvoiceText } from "../core/render.js";
 import type { TaxConfig } from "../core/tax.js";
@@ -32,6 +34,14 @@ function parseTaxConfig(body: unknown): TaxConfig {
     reverseChargeCountries: countries ?? [],
     rounding: optEnum(o, "rounding", ["per_line", "per_invoice"] as const) ?? "per_invoice",
   };
+}
+
+/** The list query of scheduled changes; a parameter given twice is refused rather than silently taking the first. */
+function changeQuery(q: URLSearchParams) {
+  const names = [...q.keys()];
+  const twice = names.filter((n, i) => names.indexOf(n) !== i);
+  if (twice.length > 0) throw new ValidationError(`${twice[0]} is given more than once; give one value, or several separated by commas`);
+  return parseChangeQuery((n) => q.get(n), names);
 }
 
 export function buildRoutes(b: Billing, options: ServerOptions): Route[] {
@@ -89,6 +99,17 @@ export function buildRoutes(b: Billing, options: ServerOptions): Route[] {
       return out.duplicate ? ok(out) : created(out);
     }),
 
+    // ---- scheduled changes (0.2): strict input, see docs/api.md
+    route("POST", "/v1/subscriptions/:id/scheduled-changes", (r) => created(viewById(b.ctx, b.scheduleChange(r.params["id"] as string, r.body)))),
+    route("GET", "/v1/subscriptions/:id/scheduled-changes", (r) => ok(listChanges(b.ctx, r.params["id"] as string, changeQuery(r.query)))),
+    route("GET", "/v1/subscriptions/:id/scheduled-changes/:changeId", (r) => ok(getChange(b.ctx, r.params["id"] as string, r.params["changeId"] as string))),
+    route("POST", "/v1/subscriptions/:id/scheduled-changes/:changeId/cancel", (r) => {
+      if (r.body !== undefined && !(typeof r.body === "object" && r.body !== null && !Array.isArray(r.body) && Object.keys(r.body).length === 0)) {
+        throw new ValidationError("this request takes no body");
+      }
+      return ok(viewById(b.ctx, b.cancelScheduledChange(r.params["id"] as string, r.params["changeId"] as string)));
+    }),
+
     // ---- invoices and payments
     route("GET", "/v1/invoices", (r) => ok(s.listInvoices(r.query.get("status"), parseLimit(r.query), r.query.get("after")))),
     route("GET", "/v1/invoices/:id", (r) => ok(s.requireInvoice(r.params["id"] as string))),
@@ -116,6 +137,7 @@ export function buildRoutes(b: Billing, options: ServerOptions): Route[] {
     route("POST", "/v1/run", async () => ok(await b.runDue())),
     route("GET", "/v1/reports/overview", () => ok(overview(b.ctx))),
     route("GET", "/v1/reports/mrr", () => ok(mrrReport(b.ctx))),
+    route("GET", "/v1/reports/mrr-forecast", (r) => ok(mrrForecast(b.ctx, parseForecastQuery((n) => r.query.get(n), [...r.query.keys()])))),
     route("GET", "/v1/reports/aging", () => ok({ buckets: agingReport(b.ctx, b.clock.now()) })),
     route("GET", "/v1/reports/revenue", (r) => {
       const to = timeQuery(r.query, "to", b.clock.now() + 1);

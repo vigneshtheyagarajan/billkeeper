@@ -2,6 +2,7 @@ import { StateError, ValidationError } from "../util/errors.js";
 import { DAY } from "../util/clock.js";
 import { asObject, optBool, optEnum, optInt, optMetadata, optString, optTimestamp, reqInt, reqString } from "../util/validate.js";
 import type { Plan } from "./plans.js";
+import { checkPeriodCharge } from "./pricing.js";
 import { PRORATION_BEHAVIORS, type ProrationBehavior } from "./proration.js";
 import { boundary, periodContaining } from "./time.js";
 
@@ -91,6 +92,7 @@ export interface Started {
 export function startSubscription(a: StartArgs): Started {
   if (!Number.isInteger(a.quantity) || a.quantity < 1 || a.quantity > 1_000_000) throw new ValidationError("quantity must be a whole number from 1 to 1000000");
   if (!a.plan.active) throw new StateError(`plan ${a.plan.id} is not active`, { planId: a.plan.id });
+  checkPeriodCharge(a.plan.pricing, a.quantity, a.plan.currency);
   const trialDays = a.trialDays ?? a.plan.trialDays;
   const base = {
     id: a.id,
@@ -267,6 +269,7 @@ export function changePlan(sub: Subscription, oldPlan: Plan, newPlan: Plan, quan
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1_000_000) throw new ValidationError("quantity must be a whole number from 1 to 1000000");
   if (newPlan.currency !== oldPlan.currency) throw new ValidationError("a subscription cannot change currency; start a new subscription", { from: oldPlan.currency, to: newPlan.currency });
   if (!newPlan.active && newPlan.id !== oldPlan.id) throw new StateError(`plan ${newPlan.id} is not active`);
+  checkPeriodCharge(newPlan.pricing, quantity, newPlan.currency, "after the change, one period");
   const sameInterval = oldPlan.interval.unit === newPlan.interval.unit && oldPlan.interval.count === newPlan.interval.count;
   if (sameInterval || sub.status === "trialing") {
     return { subscription: touch(sub, { planId: newPlan.id, quantity }), reanchored: false };
