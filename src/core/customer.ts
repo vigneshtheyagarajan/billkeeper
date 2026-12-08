@@ -1,5 +1,5 @@
 import { ValidationError } from "../util/errors.js";
-import { asObject, isEmail, optBool, optMetadata, optString, reqString } from "../util/validate.js";
+import { asObject, fieldsOf, isEmail, optBool, optMetadata, optString, reqString } from "../util/validate.js";
 
 export interface Customer {
   readonly id: string;
@@ -36,7 +36,7 @@ function country(o: Record<string, unknown>): string | null {
 }
 
 export function parseCustomerInput(body: unknown): CustomerInput {
-  const o = asObject(body);
+  const o = fieldsOf(body, ["email", "name", "country", "region", "taxId", "business", "metadata"]);
   const email = reqString(o, "email", 254).trim().toLowerCase();
   if (!isEmail(email)) throw new ValidationError("email is not a valid address");
   const region = optString(o, "region", 10);

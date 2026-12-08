@@ -1,6 +1,20 @@
 import { DAY } from "../util/clock.js";
+import { divRound } from "../core/money.js";
 import { chargeFor, monthlyEquivalent } from "../core/pricing.js";
+import type { Interval } from "../core/time.js";
+import { ValidationError } from "../util/errors.js";
 import type { Ctx } from "./context.js";
+
+/** One year's worth of a price, rounded half-up once: a yearly price is its own ARR (not 12 x its rounded MRR). */
+function yearlyEquivalent(amount: number, interval: Interval): number {
+  const per: Record<Interval["unit"], bigint> = { day: 365n, week: 52n, month: 12n, year: 1n };
+  return Number(divRound(BigInt(amount) * per[interval.unit], BigInt(interval.count), "half_up"));
+}
+
+/** Report ranges are half-open [from, to); an empty range is allowed, a reversed one is refused. */
+export function checkRange(from: number, to: number): void {
+  if (from > to) throw new ValidationError("from must not be after to", { from, to });
+}
 
 export type ByCurrency = Record<string, number>;
 
@@ -17,10 +31,12 @@ export interface MrrReport {
 
 /**
  * Monthly recurring revenue: the recurring price of every paying subscription, normalized to one month. Trials,
- * paused and canceled subscriptions do not count; usage charges and one-off lines do not count either.
+ * paused and canceled subscriptions do not count; usage charges and one-off lines do not count either. ARR is each
+ * price normalized to one year (rounded once per subscription), so a yearly plan adds exactly its price.
  */
 export function mrrReport(ctx: Ctx): MrrReport {
   const mrr: ByCurrency = {};
+  const arr: ByCurrency = {};
   const byPlan = new Map<string, { planId: string; name: string; currency: string; subscriptions: number; mrr: number }>();
   let n = 0;
   const plans = new Map(ctx.store.listPlans().map((p) => [p.id, p]));
@@ -34,6 +50,7 @@ export function mrrReport(ctx: Ctx): MrrReport {
       const price = chargeFor(plan.pricing, sub.quantity, plan.currency).amount.amount;
       const monthly = monthlyEquivalent(price, plan.interval);
       add(mrr, plan.currency, monthly);
+      add(arr, plan.currency, yearlyEquivalent(price, plan.interval));
       n += 1;
       const row = byPlan.get(plan.id) ?? { planId: plan.id, name: plan.name, currency: plan.currency, subscriptions: 0, mrr: 0 };
       row.subscriptions += 1;
@@ -43,8 +60,6 @@ export function mrrReport(ctx: Ctx): MrrReport {
     if (page.next === null) break;
     after = page.next;
   }
-  const arr: ByCurrency = {};
-  for (const [c, v] of Object.entries(mrr)) arr[c] = v * 12;
   return { mrr, arr, subscriptions: n, byPlan: [...byPlan.values()].sort((a, b) => b.mrr - a.mrr) };
 }
 
@@ -59,8 +74,13 @@ export interface RevenueReport {
   readonly invoices: number;
 }
 
-/** Money invoiced, tax collected and discounts given for invoices issued in [from, to). Void invoices are left out. */
+/**
+ * Money invoiced, tax collected and discounts given for invoices issued in [from, to). Void invoices are left out.
+ * `refunded` is money paid back to the card; a refund to the account credit pays nothing back (the credit is spent on
+ * later invoices, whose `collected` leaves it out), so it is not counted.
+ */
 export function revenueReport(ctx: Ctx, from: number, to: number): RevenueReport {
+  checkRange(from, to);
   const invoiced: ByCurrency = {};
   const collected: ByCurrency = {};
   const refunded: ByCurrency = {};
@@ -74,7 +94,7 @@ export function revenueReport(ctx: Ctx, from: number, to: number): RevenueReport
     add(collected, inv.currency, inv.amountPaid);
     add(tax, inv.currency, inv.taxExclusive + inv.taxInclusive);
     add(discounts, inv.currency, inv.discountTotal);
-    for (const r of ctx.store.listRefundsForInvoice(inv.id)) add(refunded, r.currency, r.amount);
+    for (const r of ctx.store.listRefundsForInvoice(inv.id)) if (r.gatewayRef !== "balance") add(refunded, r.currency, r.amount);
   }
   return { from, to, invoiced, collected, refunded, tax, discounts, invoices: count };
 }

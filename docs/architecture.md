@@ -53,4 +53,9 @@ action: cancel, mark unpaid or pause.
 
 Every event is stored with a strictly increasing sequence number. Active webhooks that match an event pattern
 (`invoice.*`, `*`) get a delivery row in the same transaction. Deliveries are sent in event order, signed with
-`t=<seconds>,v1=<hmac>`, retried with backoff (1 min up to 24 h), and then marked dead.
+`t=<seconds>,v1=<hmac>`, retried with backoff (1 min up to 24 h), and then marked dead. Each endpoint is served on its
+own, side by side with the others, so a slow endpoint delays only itself. A dispatcher claims an endpoint's due
+deliveries in a write transaction before sending them, so two dispatchers (the server's loop and a cron
+`billkeeper run`, or two servers on one file) never send a delivery twice; the claim runs out after the worst-case
+sending time plus a minute, in case the process dies. Host names are resolved at delivery, and an endpoint whose name
+resolves to any private address is refused.

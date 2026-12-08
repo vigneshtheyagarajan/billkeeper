@@ -9,7 +9,7 @@ import {
   finalize,
   formatInvoiceNumber,
 } from "../core/invoice.js";
-import { money } from "../core/money.js";
+import { divRound, money } from "../core/money.js";
 import { chargeFor, usageCharge } from "../core/pricing.js";
 import type { Plan } from "../core/plans.js";
 import { chargeDescription, creditDescription } from "../core/proration.js";
@@ -140,11 +140,47 @@ export function prorationLines(plan: Plan, oldPlan: Plan, credit: number, charge
   return lines;
 }
 
-/** Everything the customer has paid for the subscription's current period, after discounts (used for refunds on cancel). */
-export function paidForPeriod(ctx: Ctx, sub: Subscription): number {
+/**
+ * What the customer has paid for the subscription's current period: the subscription lines after discounts, plus the
+ * exclusive tax on them when `withTax` (what a cancellation gives back, BUG-29). Nothing unless the period's invoice is
+ * paid: there is no credit for time that was never paid for (BUG-26).
+ */
+export function paidForPeriod(ctx: Ctx, sub: Subscription, opts: { withTax?: boolean } = {}): number {
   const inv = ctx.store.findInvoiceForPeriod(sub.id, sub.currentPeriodStart);
-  if (!inv || inv.status === "void" || inv.status === "uncollectible") return 0;
-  return inv.lines.filter((l) => l.kind === "subscription").reduce((s, l) => s + l.amount - l.discountAmount, 0);
+  if (!inv || inv.status !== "paid") return 0;
+  const lines = inv.lines.filter((l) => l.kind === "subscription");
+  const net = lines.reduce((s, l) => s + l.amount - l.discountAmount, 0);
+  if (!opts.withTax) return net;
+  const tax = lines.reduce((s, l) => s + l.taxAmount, 0);
+  const allTax = inv.taxExclusive + inv.taxInclusive;
+  // Inclusive tax is already inside the line amounts; only the exclusive part was paid on top.
+  const exclusive = allTax === 0 ? 0 : Number(divRound(BigInt(tax) * BigInt(inv.taxExclusive), BigInt(allTax), "half_up"));
+  return net + exclusive;
+}
+
+/**
+ * The credit base for a same-interval change: the current list price, scaled by what was really paid for the period
+ * (the coupon ratio of the period's subscription lines), or nothing when the period is unpaid (BUG-22, BUG-26).
+ */
+export function paidPriceForChange(ctx: Ctx, sub: Subscription, listPrice: number): number {
+  const inv = ctx.store.findInvoiceForPeriod(sub.id, sub.currentPeriodStart);
+  if (!inv || inv.status !== "paid") return 0;
+  const lines = inv.lines.filter((l) => l.kind === "subscription");
+  const listed = lines.reduce((s, l) => s + l.amount, 0);
+  const net = lines.reduce((s, l) => s + l.amount - l.discountAmount, 0);
+  if (listed <= 0) return 0;
+  if (listed === listPrice) return net;
+  return Number(divRound(BigInt(listPrice) * BigInt(net), BigInt(listed), "half_up"));
+}
+
+/**
+ * Usage of a subscription that is ending now: everything recorded since the period start, including records stamped
+ * a little ahead of the clock (recordUsage accepts up to 5 minutes of skew), so nothing recorded is lost (BUG-30).
+ */
+export function finalUsageLine(ctx: Ctx, sub: Subscription, plan: Plan, start: number, now: number): LineInput | null {
+  if (!plan.usage) return null;
+  const latest = ctx.store.usageInWindow(sub.id, plan.usage.meter, start, now + 5 * 60_000 + 1).reduce((m, r) => Math.max(m, r.timestamp + 1), now);
+  return usageLine(ctx, sub, plan, start, Math.max(now, latest));
 }
 
 export function zeroMoney(currency: string) {

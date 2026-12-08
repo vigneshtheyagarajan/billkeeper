@@ -1,5 +1,5 @@
 import { ValidationError } from "../util/errors.js";
-import { asObject, optString, reqInt, reqString } from "../util/validate.js";
+import { fieldsOf, optBool, optString, reqInt, reqString } from "../util/validate.js";
 
 export type PaymentStatus = "succeeded" | "failed";
 
@@ -67,9 +67,10 @@ export interface RefundInput {
 }
 
 export function parseRefundInput(body: unknown): RefundInput {
-  const o = asObject(body);
+  const o = fieldsOf(body, ["paymentId", "amount", "reason", "toBalance"]);
   const amount = o["amount"] === undefined || o["amount"] === null ? null : reqInt(o, "amount", 1, 1_000_000_000_000);
-  const toBalance = o["toBalance"] === true;
+  // A checked boolean: "true" or 1 must not silently mean "refund to the card" (BUG-9).
+  const toBalance = optBool(o, "toBalance") ?? false;
   return { paymentId: reqString(o, "paymentId", 60), amount, reason: optString(o, "reason", 200) ?? null, toBalance };
 }
 

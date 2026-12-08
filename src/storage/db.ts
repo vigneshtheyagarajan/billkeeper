@@ -3,6 +3,8 @@ import { MIGRATIONS } from "./migrations.js";
 
 export type Row = Record<string, unknown>;
 
+const ASYNC_TX = "a transaction callback must be synchronous (it returned a promise); nothing was written";
+
 /** A thin wrapper over node:sqlite: prepared-statement caching, nested transactions and the migration runner. */
 export class Db {
   private readonly raw: DatabaseSync;
@@ -12,7 +14,9 @@ export class Db {
 
   constructor(path = ":memory:") {
     this.raw = new DatabaseSync(path);
-    this.raw.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;");
+    // The busy timeout goes first: switching to WAL can meet a lock held by another process opening or closing the
+    // same file, and must wait for it rather than fail at once.
+    this.raw.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;");
     this.migrate();
   }
 
@@ -47,11 +51,23 @@ export class Db {
    * deadlock on lock upgrade; inner calls are savepoints, so a failure inside rolls back only the inner work.
    */
   tx<T>(fn: () => T): T {
+    // The work must be synchronous: an async callback would commit at its first await and run the rest outside the
+    // transaction (BUG-18). An async function is refused before it runs; any other callback that returns a promise
+    // has its work rolled back and is refused.
+    if (fn.constructor.name === "AsyncFunction") throw new TypeError(ASYNC_TX);
+    const run = (): T => {
+      const out = fn();
+      if (out !== null && (typeof out === "object" || typeof out === "function") && typeof (out as { then?: unknown }).then === "function") {
+        (out as unknown as PromiseLike<unknown>).then(undefined, () => {}); // its own later failure is not ours to report
+        throw new TypeError(ASYNC_TX);
+      }
+      return out;
+    };
     if (this.depth === 0) {
       this.raw.exec("BEGIN IMMEDIATE");
       this.depth = 1;
       try {
-        const out = fn();
+        const out = run();
         this.raw.exec("COMMIT");
         return out;
       } catch (e) {
@@ -65,7 +81,7 @@ export class Db {
     this.raw.exec(`SAVEPOINT ${name}`);
     this.depth += 1;
     try {
-      const out = fn();
+      const out = run();
       this.raw.exec(`RELEASE ${name}`);
       return out;
     } catch (e) {

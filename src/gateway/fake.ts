@@ -1,6 +1,12 @@
 import { newId } from "../util/ids.js";
 import type { ChargeRequest, ChargeResult, PaymentGateway, RefundRequest, RefundResult } from "./gateway.js";
 
+const INVALID_AMOUNT = "the amount must be a whole number of minor units above zero";
+
+function validAmount(amount: number): boolean {
+  return Number.isSafeInteger(amount) && amount > 0;
+}
+
 /**
  * An in-memory gateway for development, the demo and tests. Customers pay by default; use `decline`, `failNext` and
  * `throwNext` to script failures. Charges and refunds are idempotent by key, like a real gateway.
@@ -48,9 +54,12 @@ export class FakeGateway implements PaymentGateway {
     const code = scripted && scripted.length > 0 ? (scripted.shift() as string) : this.declines.get(req.customerId);
     this.counter += 1;
     const ref = `ch_fake_${String(this.counter).padStart(6, "0")}`;
-    const result: ChargeResult = code
-      ? { ok: false, code, message: `the payment was declined (${code})`, ref }
-      : { ok: true, ref };
+    // Like a real gateway, only whole minor units above zero can be charged (BUG-17).
+    const result: ChargeResult = !validAmount(req.amount)
+      ? { ok: false, code: "invalid_amount", message: INVALID_AMOUNT, ref }
+      : code
+        ? { ok: false, code, message: `the payment was declined (${code})`, ref }
+        : { ok: true, ref };
     if (result.ok) this.chargeAmounts.set(ref, req.amount);
     this.byKey.set(req.idempotencyKey, result);
     this.charges.push({ ...req, result });
@@ -62,7 +71,8 @@ export class FakeGateway implements PaymentGateway {
     if (seen) return seen;
     const charged = this.chargeAmounts.get(req.chargeRef);
     let result: RefundResult;
-    if (charged === undefined) result = { ok: false, code: "unknown_charge", message: "no such charge" };
+    if (!validAmount(req.amount)) result = { ok: false, code: "invalid_amount", message: INVALID_AMOUNT }; // BUG-17
+    else if (charged === undefined) result = { ok: false, code: "unknown_charge", message: "no such charge" };
     else {
       const already = this.refunds.filter((r) => r.chargeRef === req.chargeRef && r.result.ok).reduce((s, r) => s + r.amount, 0);
       result = already + req.amount > charged

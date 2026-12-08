@@ -24,9 +24,9 @@ export function isSupportedCurrency(code: string): boolean {
 }
 
 export function exponentOf(currency: Currency): number {
-  const e = CURRENCY_EXPONENTS[currency];
-  if (e === undefined) throw new ValidationError(`currency ${currency} is not supported`, { currency });
-  return e;
+  // An own-property check: "toString" or "__proto__" must not resolve to Object.prototype (BUG-2).
+  if (!isSupportedCurrency(currency)) throw new ValidationError(`currency ${currency} is not supported`, { currency });
+  return CURRENCY_EXPONENTS[currency] as number;
 }
 
 /** How a fraction of a minor unit is rounded. "Away" and "toward" zero refer to the sign of the exact result. */
@@ -254,7 +254,58 @@ export function sumAmounts(values: readonly number[]): number {
  */
 export function shareOf(total: number, parts: readonly number[], currency: Currency, num: number, den: number, mode: RoundingMode = "half_up"): number[] {
   const whole = mulRatio(money(total, currency), num, den, mode).amount;
-  const weights = parts.map((p) => Math.abs(p));
-  if (weights.every((x) => x === 0)) return parts.map(() => 0);
-  return allocate(whole, weights);
+  if (parts.every((x) => x === 0)) return parts.map(() => 0);
+  // Signed weights: a credit entry gets a share with its own sign (BUG-1). All-positive entries split as before.
+  if (parts.every((x) => x >= 0) || parts.every((x) => x <= 0)) return allocate(whole, parts.map((p) => Math.abs(p)));
+  return allocateSigned(whole, parts);
+}
+
+
+
+/**
+ * Split `total` over weights that may be negative (credit lines) in proportion to the weights, so the parts add up to
+ * `total` exactly. Each part is floor(total * w / sum(w)); the leftover units go to the largest remainders, earlier index first.
+ * When the weights add up to zero, `total` must be zero too and every part is zero. A part outside the safe-integer
+ * range (possible with weights of both signs) is refused.
+ */
+export function allocateSigned(total: number, weights: readonly number[]): number[] {
+  let sumW = 0n;
+  for (const w of weights) sumW += BigInt(w);
+  if (sumW === 0n) {
+    if (total !== 0) throw new ValidationError("cannot split a non-zero amount over weights that add up to zero");
+    return weights.map(() => 0);
+  }
+  // quota_i = total * w_i / sumW. Dividing numerator and denominator by the sign of sumW keeps the divisor positive:
+  // quota_i = (total * sign) * w_i / |sumW|. The floors then add up to at most `total`, and the rest is handed out.
+  const flip = sumW < 0n ? -1n : 1n;
+  const sw = sumW * flip;
+  const t = BigInt(total) * flip;
+  const base: bigint[] = [];
+  const rem: bigint[] = [];
+  let given = 0n;
+  for (const w of weights) {
+    const p = t * BigInt(w);
+    const b = floorDivBig(p, sw);
+    base.push(b);
+    rem.push(p - b * sw);
+    given += b;
+  }
+  let left = Number(BigInt(total) - given);
+  const order = weights.map((_, i) => i).sort((i, j) => {
+    const a = rem[i] as bigint;
+    const b = rem[j] as bigint;
+    return a === b ? i - j : a > b ? -1 : 1;
+  });
+  for (const i of order) {
+    if (left <= 0) break;
+    base[i] = (base[i] as bigint) + 1n;
+    left--;
+  }
+  // Each part must be a safe integer, like every other amount in the money path (BUG-8).
+  return base.map((b) => checkedNumber(b, "a share") || 0);
+}
+
+function floorDivBig(a: bigint, b: bigint): bigint {
+  const q = a / b;
+  return a % b !== 0n && a < 0n !== b < 0n ? q - 1n : q;
 }

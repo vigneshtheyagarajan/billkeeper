@@ -1,6 +1,6 @@
 import { StateError, ValidationError } from "../util/errors.js";
 import { DAY } from "../util/clock.js";
-import { asObject, optBool, optEnum, optInt, optMetadata, optString, optTimestamp, reqInt, reqString } from "../util/validate.js";
+import { asObject, fieldsOf, optBool, optEnum, optInt, optMetadata, optString, optTimestamp, reqInt, reqString } from "../util/validate.js";
 import type { Plan } from "./plans.js";
 import { PRORATION_BEHAVIORS, type ProrationBehavior } from "./proration.js";
 import { boundary, periodContaining } from "./time.js";
@@ -225,9 +225,10 @@ export function resume(sub: Subscription, plan: Plan, now: number): Advance {
 
 /** Put a past-due, unpaid or canceled-at-period-end subscription back on track after the customer pays. */
 export function reactivate(sub: Subscription): Subscription {
-  if (sub.status === "unpaid") return move(sub, "active");
   if (sub.status === "canceled") throw new StateError("a canceled subscription cannot be reactivated; create a new one", { id: sub.id });
-  return sub;
+  // As the comment says (BUG-13): past-due and unpaid become active, and a scheduled cancellation is taken back.
+  const active = sub.status === "past_due" || sub.status === "unpaid" ? move(sub, "active") : sub;
+  return active.cancelAtPeriodEnd ? { ...active, cancelAtPeriodEnd: false, canceledAt: null, cancelReason: null, version: sub.version + 1 } : active;
 }
 
 export function scheduleCancel(sub: Subscription, now: number, reason: string | null): Subscription {
@@ -289,7 +290,7 @@ export interface CreateSubscriptionInput {
 }
 
 export function parseCreateSubscription(body: unknown): CreateSubscriptionInput {
-  const o = asObject(body);
+  const o = fieldsOf(body, ["customerId", "planId", "quantity", "trialDays", "couponCode", "startAt", "metadata"]);
   return {
     customerId: reqString(o, "customerId", 60),
     planId: reqString(o, "planId", 60),
@@ -308,7 +309,7 @@ export interface ChangeSubscriptionInput {
 }
 
 export function parseChangeSubscription(body: unknown): ChangeSubscriptionInput {
-  const o = asObject(body);
+  const o = fieldsOf(body, ["planId", "quantity", "prorationBehavior"]);
   const planId = optString(o, "planId", 60) ?? null;
   const quantity = optInt(o, "quantity", 1, 1_000_000) ?? null;
   if (planId === null && quantity === null) throw new ValidationError("give planId, quantity or both");
@@ -323,7 +324,7 @@ export interface CancelInput {
 }
 
 export function parseCancel(body: unknown): CancelInput {
-  const o = body === undefined || body === null ? {} : asObject(body);
+  const o = body === undefined || body === null ? {} : fieldsOf(body, ["atPeriodEnd", "reason", "creditUnused"]);
   const atPeriodEnd = optBool(o, "atPeriodEnd") ?? true;
   const creditUnused = optBool(o, "creditUnused") ?? false;
   if (atPeriodEnd && creditUnused) throw new ValidationError("creditUnused only applies when canceling immediately (atPeriodEnd: false)");
@@ -335,7 +336,7 @@ export interface PauseInput {
 }
 
 export function parsePause(body: unknown): PauseInput {
-  const o = body === undefined || body === null ? {} : asObject(body);
+  const o = body === undefined || body === null ? {} : fieldsOf(body, ["resumesAt"]);
   return { resumesAt: optTimestamp(o, "resumesAt") ?? null };
 }
 

@@ -10,11 +10,21 @@ export class SystemClock implements Clock {
 }
 
 /** A clock you move by hand: for the demo command, simulations and anything that must not wait in real time. */
+/**
+ * Reads an ISO-8601 date or date-time. One without a zone is read as UTC, not in the machine's local zone, so the same
+ * text means the same instant everywhere (BUG-12); other formats give NaN.
+ */
+function parseClockTime(text: string): number {
+  const m = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(text);
+  if (!m) return Number.NaN;
+  return Date.parse(m[1] !== undefined && m[4] === undefined ? `${text}Z` : text);
+}
+
 export class ManualClock implements Clock {
   private t: number;
 
   constructor(start: number | string = Date.UTC(2026, 0, 1)) {
-    this.t = typeof start === "string" ? Date.parse(start) : start;
+    this.t = typeof start === "string" ? parseClockTime(start) : start;
     if (!Number.isFinite(this.t)) throw new RangeError(`not a valid time: ${String(start)}`);
   }
 
@@ -23,7 +33,7 @@ export class ManualClock implements Clock {
   }
 
   set(t: number | string): void {
-    const v = typeof t === "string" ? Date.parse(t) : t;
+    const v = typeof t === "string" ? parseClockTime(t) : t;
     if (!Number.isFinite(v)) throw new RangeError(`not a valid time: ${String(t)}`);
     this.t = v;
   }

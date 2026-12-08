@@ -35,7 +35,7 @@ import { MINUTE } from "../util/clock.js";
 import { Store } from "../storage/store.js";
 import { type CollectResult, collect, collectDue, markInvoiceUncollectible, recordManualPayment, refund, voidOpenInvoice } from "./collect.js";
 import { type BillingOptions, type Ctx, DEFAULT_OPTIONS, emit } from "./context.js";
-import { buildFor, issue, paidForPeriod, prorationLines, subscriptionLine, usageLine } from "./invoicing.js";
+import { buildFor, finalUsageLine, issue, paidForPeriod, paidPriceForChange, prorationLines, subscriptionLine, usageLine } from "./invoicing.js";
 import { parseRefundInput } from "../core/payments.js";
 
 
@@ -253,13 +253,14 @@ export class Billing {
       this.store.updateSubscription(sub, next);
       if (newPlan.id !== oldPlan.id) emit(this.ctx, "subscription.plan_changed", id, sub.customerId, { from: oldPlan.id, to: newPlan.id });
       if (quantity !== sub.quantity) emit(this.ctx, "subscription.quantity_changed", id, sub.customerId, { from: sub.quantity, to: quantity });
-      if (sub.status === "trialing" || input.prorationBehavior === "none") return { subscription: next, invoice: null, immediate: false };
+      // "none" skips prorations only: an interval change starts a new period, which is always invoiced (BUG-25).
+      if (sub.status === "trialing" || (input.prorationBehavior === "none" && !change.reanchored)) return { subscription: next, invoice: null, immediate: false };
 
       let lines: LineInput[];
       let periodStart: number | null = null;
       let periodEnd: number | null = null;
       if (change.reanchored) {
-        const credit = unusedCredit(money(paidForPeriod(this.ctx, sub), oldPlan.currency), sub.currentPeriodStart, sub.currentPeriodEnd, now).amount;
+        const credit = input.prorationBehavior === "none" ? 0 : unusedCredit(money(paidForPeriod(this.ctx, sub), oldPlan.currency), sub.currentPeriodStart, sub.currentPeriodEnd, now).amount;
         lines = [
           ...prorationLines(newPlan, oldPlan, credit, 0, now, sub.currentPeriodEnd),
           subscriptionLine(newPlan, quantity, next.currentPeriodStart, next.currentPeriodEnd),
@@ -269,13 +270,16 @@ export class Billing {
         const ended = usageLine(this.ctx, sub, oldPlan, sub.currentPeriodStart, now);
         if (ended) lines.push(ended);
       } else {
-        const oldAmount = chargeFor(oldPlan.pricing, sub.quantity, oldPlan.currency).amount;
+        // The credit is for what was paid (after the coupon; nothing for an unpaid period), not the list price (BUG-22).
+        const oldAmount = money(paidPriceForChange(this.ctx, sub, chargeFor(oldPlan.pricing, sub.quantity, oldPlan.currency).amount.amount), oldPlan.currency);
         const newAmount = chargeFor(newPlan.pricing, quantity, newPlan.currency).amount;
         const p = prorate({ oldAmount, newAmount, periodStart: sub.currentPeriodStart, periodEnd: sub.currentPeriodEnd, at: now, behavior: input.prorationBehavior });
         lines = prorationLines(newPlan, oldPlan, p.credit.amount, p.charge.amount, now, sub.currentPeriodEnd);
       }
       if (lines.length === 0) return { subscription: next, invoice: null, immediate: false };
-      const invoice = issue(this.ctx, { customer, subscription: next, currency: newPlan.currency, lines, periodStart, periodEnd, applyCoupon: false });
+      // The invoice of a new period (after an interval change) carries the coupon like every renewal (BUG-21); proration
+      // lines are not discountable by default, so only the subscription and usage lines are discounted.
+      const invoice = issue(this.ctx, { customer, subscription: next, currency: newPlan.currency, lines, periodStart, periodEnd, applyCoupon: change.reanchored });
       return { subscription: next, invoice, immediate: input.prorationBehavior === "always_invoice" || change.reanchored };
     });
     let invoice = done.invoice;
@@ -301,10 +305,10 @@ export class Billing {
       let invoice: Invoice | null = null;
       let credited = 0;
       if (sub.status === "active" || sub.status === "past_due") {
-        const usage = usageLine(this.ctx, sub, plan, sub.currentPeriodStart, now);
+        const usage = finalUsageLine(this.ctx, sub, plan, sub.currentPeriodStart, now);
         if (usage) invoice = issue(this.ctx, { customer: this.store.requireCustomer(sub.customerId), subscription: sub, currency: plan.currency, lines: [usage], periodStart: null, periodEnd: null, applyCoupon: false });
         if (input.creditUnused) {
-          credited = unusedCredit(money(paidForPeriod(this.ctx, sub), plan.currency), sub.currentPeriodStart, sub.currentPeriodEnd, now).amount;
+          credited = unusedCredit(money(paidForPeriod(this.ctx, sub, { withTax: true }), plan.currency), sub.currentPeriodStart, sub.currentPeriodEnd, now).amount;
           if (credited > 0) this.store.adjustBalance(sub.customerId, credited, "unused time after cancellation", sub.id, now);
         }
       }
@@ -351,8 +355,14 @@ export class Billing {
     this.store.updateSubscription(sub, adv.subscription);
     emit(this.ctx, "subscription.resumed", id, sub.customerId, {});
     const p = adv.invoicePeriod;
+    const lines: LineInput[] = p ? [subscriptionLine(plan, sub.quantity, p.start, p.end)] : [];
+    // Usage recorded between the start of the paused period and the pause is billed now (BUG-27); trial usage is not (D22).
+    const pausedAt = sub.pausedAt ?? this.clock.now();
+    const pausedInTrial = sub.trialEnd !== null && pausedAt <= sub.trialEnd;
+    const before = pausedInTrial ? null : usageLine(this.ctx, sub, plan, sub.currentPeriodStart, pausedAt);
+    if (before) lines.push(before);
     const invoice = p
-      ? issue(this.ctx, { customer: this.store.requireCustomer(sub.customerId), subscription: adv.subscription, currency: plan.currency, lines: [subscriptionLine(plan, sub.quantity, p.start, p.end)], periodStart: p.start, periodEnd: p.end, applyCoupon: true })
+      ? issue(this.ctx, { customer: this.store.requireCustomer(sub.customerId), subscription: adv.subscription, currency: plan.currency, lines, periodStart: p.start, periodEnd: p.end, applyCoupon: true })
       : null;
     return { subscription: adv.subscription, invoice };
   }
@@ -371,6 +381,8 @@ export class Billing {
       const ts = input.timestamp ?? now;
       if (ts > now + 5 * MINUTE) throw new ValidationError("timestamp is in the future");
       if (ts < sub.currentPeriodStart) throw new StateError("that usage belongs to a period that has already been invoiced", { periodStart: sub.currentPeriodStart });
+      // A subscription that ends at the period end bills nothing after it: refuse usage it could never bill (BUG-30).
+      if (sub.cancelAtPeriodEnd && ts >= sub.currentPeriodEnd) throw new StateError("the subscription ends before that time; usage after its end cannot be billed", { endsAt: sub.currentPeriodEnd });
       const existing = this.store.getUsageByKey(sub.id, input.idempotencyKey);
       if (existing) return { record: existing, duplicate: true };
       const record: UsageRecord = { id: idFor("usage"), subscriptionId: sub.id, meter: input.meter, quantity: input.quantity, timestamp: ts, idempotencyKey: input.idempotencyKey, createdAt: now };
@@ -452,6 +464,12 @@ export class Billing {
     if (sub.status === "canceled") throw new StateError("a canceled subscription has no next invoice", { id: sub.id });
     const plan = this.store.requirePlan(sub.planId);
     const customer = this.store.requireCustomer(sub.customerId);
+    if (sub.cancelAtPeriodEnd) {
+      // It ends at the period end: the only invoice still to come is the final usage, if any (BUG-28).
+      const used = sub.status === "trialing" ? null : usageLine(this.ctx, sub, plan, sub.currentPeriodStart, sub.currentPeriodEnd);
+      if (!used) throw new StateError("the subscription ends at the end of its period; no further invoice will be issued", { endsAt: sub.status === "trialing" ? sub.trialEnd : sub.currentPeriodEnd });
+      return buildFor(this.ctx, { customer, subscription: sub, currency: plan.currency, lines: [used], periodStart: null, periodEnd: null, applyCoupon: true }, "preview").invoice;
+    }
     const lines: LineInput[] = [];
     let start = sub.currentPeriodEnd;
     let end = sub.currentPeriodEnd;
