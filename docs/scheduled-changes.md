@@ -346,7 +346,7 @@ of slice 2, which re-derived the invoice by hand. See `docs/api.md` for what the
    - The preview runs the real billing step.
    - The three fixes above.
 4. **The API and command line (done)**
-   - The scheduled-change endpoints, with strict input, filters and a cursor.
+   - The four scheduled-change routes, with strict input, filters and a cursor.
    - The five scheduled-change CLI commands, with `--json` and exit codes.
    - The OpenAPI document and the docs/api.md route reference generated from one route table, with schemas for
      every route.

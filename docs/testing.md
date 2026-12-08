@@ -822,7 +822,7 @@ S1 to S4 were noted while reading in slice 2b and settled in slice 4 with a prob
 - **D56**: The error shape is `{"error": {"code", "message", "details"?}}` for every status, as docs/api.md says
   (BUG-20 fixed). `details` appears only when there are some.
 - **D57**: Every route that reads a body refuses a field it does not know, nested objects included, with a 400 naming
-  it and the fields it takes (BUG-48 fixed); the library's parsers do the same. The nine routes that take no body ignore
+  it and the fields it takes (BUG-48 fixed); the library's parsers do the same. The 9 endpoints that take no body ignore
   one. A catalog import accepts the export's own fields (`id`, `active`, `createdAt`, `redeemedCount`, `percentPpm`).
 - **D58**: An idempotency key is reserved before its request runs. A second request with the same key and body while
   the first still runs gets 409 `conflict` "still in progress" with `details.retryable`, in this process or another;
