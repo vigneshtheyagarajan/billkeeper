@@ -9,7 +9,9 @@ import { loadConfig } from "../config.js";
 import { FakeGateway } from "../gateway/fake.js";
 import { Store } from "../storage/store.js";
 import { SystemClock } from "../util/clock.js";
-import { isBillingError } from "../util/errors.js";
+import { ValidationError, isBillingError } from "../util/errors.js";
+import { parseTimestamp } from "../util/validate.js";
+import type { Page } from "../storage/store.js";
 import { formatAmount } from "../core/money.js";
 import { renderInvoiceText } from "../core/render.js";
 
@@ -49,11 +51,26 @@ function money(map: Record<string, number>): string {
   return parts.length ? parts.join(", ") : "0";
 }
 
-function date(arg: string | undefined, fallback: number): number {
+/** Reads a date flag the way the API reads one: ISO-8601 with a zone, a real calendar date (BUG-52). */
+function date(arg: string | undefined, name: string, fallback: number): number {
   if (arg === undefined) return fallback;
-  const t = Date.parse(arg);
-  if (!Number.isFinite(t)) throw new Error(`not a date: ${arg}`);
-  return t;
+  try {
+    return parseTimestamp(arg, `--${name}`);
+  } catch {
+    throw new Error(`not a date: ${arg}`);
+  }
+}
+
+/** Every item of a paged list, page by page (BUG-54). */
+function all<T>(page: (after: string | null) => Page<T>): T[] {
+  const items: T[] = [];
+  let after: string | null = null;
+  do {
+    const p = page(after);
+    items.push(...p.items);
+    after = p.next;
+  } while (after !== null);
+  return items;
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -62,15 +79,17 @@ export async function main(argv: string[]): Promise<number> {
     process.stdout.write(HELP);
     return command ? 0 : 1;
   }
-  const config = loadConfig();
-  const store = Store.open(config.dbPath);
-  const billing = new Billing(store, new FakeGateway(), new SystemClock(), {
-    invoicePrefix: config.invoicePrefix,
-    dueDays: config.dueDays,
-    sellerName: config.sellerName,
-  });
   const out = (s: string): void => void process.stdout.write(s + "\n");
+  let store: Store | undefined;
   try {
+    // Inside the try, so a bad setting or an unopenable file is one error line and exit 1 (BUG-53).
+    const config = loadConfig();
+    store = Store.open(config.dbPath);
+    const billing = new Billing(store, new FakeGateway(), new SystemClock(), {
+      invoicePrefix: config.invoicePrefix,
+      dueDays: config.dueDays,
+      sellerName: config.sellerName,
+    });
     switch (command) {
       case "verify": {
         const rep = verifyIntegrity(billing.ctx);
@@ -93,6 +112,7 @@ export async function main(argv: string[]): Promise<number> {
       case "serve": {
         if (config.apiKey === "") throw new Error("set BILLKEEPER_API_KEY (at least 16 characters) before starting the server");
         const running = listen(billing, { ...config, apiKey: config.apiKey, allowPrivateWebhookHosts: config.allowPrivateWebhookHosts });
+        await running.ready; // only claim to listen once the port is bound; a taken port is an error line (BUG-58)
         out(`listening on http://${config.host}:${config.port}`);
         await new Promise<void>((resolve) => {
           const stop = (): void => void running.stop().then(resolve);
@@ -126,14 +146,15 @@ export async function main(argv: string[]): Promise<number> {
         out(table([["bucket", "invoices", "amount"], ...agingReport(billing.ctx, Date.now()).map((b) => [b.label, String(b.invoices), money(b.amount)])]));
         break;
       case "revenue": {
-        const to = date(flag(args, "to"), Date.now() + 1);
-        const r = revenueReport(billing.ctx, date(flag(args, "from"), to - 31 * 86_400_000), to);
+        const to = date(flag(args, "to"), "to", Date.now() + 1);
+        const r = revenueReport(billing.ctx, date(flag(args, "from"), "from", to - 31 * 86_400_000), to);
         out(`invoices: ${r.invoices}\ninvoiced: ${money(r.invoiced)}\ncollected: ${money(r.collected)}\nrefunded: ${money(r.refunded)}\ntax: ${money(r.tax)}\ndiscounts: ${money(r.discounts)}`);
         break;
       }
       case "invoices": {
-        const page = store.listInvoices(flag(args, "status") ?? null, 200, null);
-        out(table([["number", "status", "customer", "total", "due"], ...page.items.map((i) => [i.number ?? i.id, i.status, i.customerId, formatAmount(i.total, i.currency) + " " + i.currency, formatAmount(i.amountDue - i.amountPaid, i.currency)])]));
+        const status = flag(args, "status") ?? null;
+        const invoices = all((after) => (store as Store).listInvoices(status, 200, after));
+        out(table([["number", "status", "customer", "total", "due"], ...invoices.map((i) => [i.number ?? i.id, i.status, i.customerId, formatAmount(i.total, i.currency) + " " + i.currency, formatAmount(i.amountDue - i.amountPaid, i.currency)])]));
         break;
       }
       case "invoice": {
@@ -144,12 +165,18 @@ export async function main(argv: string[]): Promise<number> {
         break;
       }
       case "customers": {
-        const page = store.listCustomers(200, null);
-        out(table([["id", "email", "name", "balance"], ...page.items.map((c) => [c.id, c.email, c.name, c.currency ? formatAmount(c.balance, c.currency) : "-"])]));
+        const customers = all((after) => (store as Store).listCustomers(200, after));
+        out(table([["id", "email", "name", "balance"], ...customers.map((c) => [c.id, c.email, c.name, c.currency ? formatAmount(c.balance, c.currency) : "-"])]));
         break;
       }
       case "events": {
-        for (const e of store.listEvents(Number(flag(args, "after") ?? 0), 200)) out(`${String(e.seq).padStart(6)}  ${new Date(e.createdAt).toISOString()}  ${e.type}  ${e.subject}`);
+        const afterFlag = flag(args, "after") ?? "0";
+        if (!/^\d{1,15}$/.test(afterFlag)) throw new ValidationError("--after must be an event number (a whole number, 0 or more)");
+        let after = Number(afterFlag);
+        for (let page = store.listEvents(after, 200); page.length > 0; page = store.listEvents(after, 200)) {
+          for (const e of page) out(`${String(e.seq).padStart(6)}  ${new Date(e.createdAt).toISOString()}  ${e.type}  ${e.subject}`);
+          after = (page.at(-1) as { seq: number }).seq;
+        }
         break;
       }
       default:
@@ -161,7 +188,7 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write(`error: ${isBillingError(e) ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e)}\n`);
     return 1;
   } finally {
-    store.close();
+    store?.close();
   }
 }
 

@@ -1,4 +1,5 @@
 import { idFor } from "../util/ids.js";
+import { redactCardData } from "../util/cards.js";
 import { StateError, ValidationError } from "../util/errors.js";
 import { afterFailure, classifyFailure } from "../core/dunning.js";
 import { type Invoice, amountRemaining, applyPayment, markUncollectible, recordFailedAttempt, voidInvoice } from "../core/invoice.js";
@@ -38,14 +39,21 @@ export async function collect(ctx: Ctx, invoiceId: string): Promise<CollectResul
     });
   } catch (e) {
     // No answer from the gateway: leave the invoice untouched so the same attempt (same key) is repeated later.
-    return { outcome: "error", invoice: inv, message: e instanceof Error ? e.message : String(e) };
+    return { outcome: "error", invoice: inv, message: redactCardData(e instanceof Error ? e.message : String(e)) };
   }
   return ctx.store.tx(() => record(ctx, invoiceId, attempt, remaining, result));
 }
 
-function record(ctx: Ctx, invoiceId: string, attempt: number, amount: number, result: ChargeResult): CollectResult {
+function record(ctx: Ctx, invoiceId: string, attempt: number, amount: number, answer: ChargeResult): CollectResult {
+  // Gateway texts may carry card details; they are removed before anything is stored or returned (BUG-35).
+  const result: ChargeResult = answer.ok ? answer : { ...answer, message: redactCardData(answer.message) };
   const now = ctx.clock.now();
   const inv = ctx.store.requireInvoice(invoiceId);
+  // Two runners (two processes, or the loop and a cron run) can charge the same attempt at once. They use the same
+  // idempotency key, so the gateway answers both with the same charge; only the first to get here records it.
+  if (ctx.store.listPaymentsForInvoice(inv.id).some((p) => p.attempt === attempt && p.gatewayRef === result.ref)) {
+    return { outcome: "skipped", invoice: inv, message: "this charge was already recorded by another runner" };
+  }
   const payment: Payment = {
     id: idFor("payment"),
     invoiceId: inv.id,
@@ -126,8 +134,12 @@ function applyFinalAction(ctx: Ctx, inv: Invoice, action: "cancel" | "mark_unpai
   if (action === "cancel") {
     ctx.store.updateSubscription(sub, cancelNow(sub, now, "payment failed"));
     emit(ctx, "subscription.canceled", sub.id, sub.customerId, { reason: "payment failed" });
+  } else if (sub.status === "paused") {
+    // Already paused (by the customer, while dunning ran): it stays paused; "pause" and "mark_unpaid" have nothing to
+    // add, and a paused subscription cannot become unpaid (BUG-23).
+    return;
   } else if (action === "pause") {
-    ctx.store.updateSubscription(sub, sub.status === "paused" ? sub : pause(sub, now, null));
+    ctx.store.updateSubscription(sub, pause(sub, now, null));
     emit(ctx, "subscription.paused", sub.id, sub.customerId, { reason: "payment failed" });
   } else {
     ctx.store.updateSubscription(sub, markUnpaid(sub));
@@ -143,7 +155,12 @@ export async function collectDue(ctx: Ctx, limit = 200): Promise<CollectResult[]
   for (const inv of [...ctx.store.unattemptedInvoices(limit), ...ctx.store.invoicesDueForRetry(now, limit)]) {
     if (seen.has(inv.id)) continue;
     seen.add(inv.id);
-    results.push(await collect(ctx, inv.id));
+    try {
+      results.push(await collect(ctx, inv.id));
+    } catch (e) {
+      // One invoice that cannot be collected must not stop the others, nor the billing run (BUG-23).
+      results.push({ outcome: "error", invoice: inv, message: redactCardData(e instanceof Error ? e.message : String(e)) });
+    }
   }
   return results;
 }
@@ -199,14 +216,38 @@ export interface RefundOutcome {
   readonly payment: Payment;
 }
 
-/** Refund part or all of a payment, to the card or to the customer's balance. */
-export async function refund(ctx: Ctx, input: RefundInput): Promise<RefundOutcome> {
-  const payment = ctx.store.requirePayment(input.paymentId);
-  const left = refundable(payment);
-  const amount = input.amount ?? left;
-  if (amount <= 0) throw new ValidationError("nothing is left to refund on this payment");
-  if (amount > left) throw new ValidationError("refund is more than what is left to refund", { refundable: left, amount });
+/** A refund lock older than this was left by a process that died mid-refund; it is taken over. */
+const STALE_REFUND_LOCK_MS = 5 * 60_000;
 
+/**
+ * Refund part or all of a payment, to the card or to the customer's balance. The payment is locked (in the settings
+ * table, so the lock holds across processes) before the gateway is called: a second refund of the same payment that
+ * overlaps is refused before it reaches the gateway, instead of being paid out and then not recorded (BUG-31).
+ */
+export async function refund(ctx: Ctx, input: RefundInput): Promise<RefundOutcome> {
+  const lock = `refund-lock:${input.paymentId}`;
+  const payment = ctx.store.tx(() => {
+    const p = ctx.store.requirePayment(input.paymentId);
+    const held = ctx.store.getSetting<{ at: number } | null>(lock, null);
+    if (held && ctx.clock.now() - held.at < STALE_REFUND_LOCK_MS) {
+      throw new StateError("another refund of this payment is in progress; retry when it has finished", { paymentId: p.id });
+    }
+    const left = refundable(p);
+    const amount = input.amount ?? left;
+    if (amount <= 0) throw new ValidationError("nothing is left to refund on this payment");
+    if (amount > left) throw new ValidationError("refund is more than what is left to refund", { refundable: left, amount });
+    ctx.store.setSetting(lock, { at: ctx.clock.now() });
+    return p;
+  });
+  try {
+    return await refundLocked(ctx, input, payment);
+  } finally {
+    ctx.store.tx(() => ctx.store.deleteSetting(lock));
+  }
+}
+
+async function refundLocked(ctx: Ctx, input: RefundInput, payment: Payment): Promise<RefundOutcome> {
+  const amount = input.amount ?? refundable(payment);
   let gatewayRef = "balance";
   if (!input.toBalance) {
     const res = await ctx.gateway.refund({
@@ -215,7 +256,7 @@ export async function refund(ctx: Ctx, input: RefundInput): Promise<RefundOutcom
       currency: payment.currency,
       idempotencyKey: `refund:${payment.id}:${payment.refunded}:${amount}`,
     });
-    if (!res.ok) throw new StateError(`the gateway refused the refund: ${res.message}`, { code: res.code });
+    if (!res.ok) throw new StateError(`the gateway refused the refund: ${redactCardData(res.message)}`, { code: res.code });
     gatewayRef = res.ref;
   }
 

@@ -1,5 +1,5 @@
 import { ValidationError } from "../util/errors.js";
-import { asObject, optBool, optInt, optString, optTimestamp, reqArray, reqEnum, reqString } from "../util/validate.js";
+import { asObject, fieldsOf, optBool, optInt, optString, optTimestamp, reqArray, reqEnum, reqString } from "../util/validate.js";
 import { type Obj, optCurrency } from "../util/validate.js";
 import { allocate, isSupportedCurrency, mulRatio, money, percentToPpm, PPM } from "./money.js";
 
@@ -54,8 +54,10 @@ export function normalizeCouponCode(code: string): string {
   return c;
 }
 
+export const COUPON_FIELDS = ["code", "name", "kind", "percentOff", "amountOff", "currency", "duration", "durationInvoices", "maxRedemptions", "expiresAt", "appliesToPlans", "minSubtotal"] as const;
+
 export function parseCouponInput(body: unknown): CouponInput {
-  const o: Obj = asObject(body);
+  const o: Obj = fieldsOf(body, COUPON_FIELDS);
   const kind = reqEnum(o, "kind", COUPON_KINDS);
   const duration = reqEnum(o, "duration", COUPON_DURATIONS);
   let percentPpm: number | null = null;
@@ -98,7 +100,7 @@ export function parseCouponInput(body: unknown): CouponInput {
 }
 
 export function parseCouponActive(body: unknown): boolean {
-  const o = asObject(body);
+  const o = fieldsOf(body, ["active"]);
   const a = optBool(o, "active");
   if (a === undefined) throw new ValidationError("active is required");
   return a;

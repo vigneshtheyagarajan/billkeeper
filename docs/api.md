@@ -4,9 +4,21 @@ All endpoints except `/healthz` need `Authorization: Bearer <BILLKEEPER_API_KEY>
 minor units. `GET /openapi.json` returns a machine-readable description generated from the live route table.
 
 Writes accept an `Idempotency-Key` header (8-100 characters). Repeating a request with the same key and body returns the
-first response with `Idempotent-Replay: true`; the same key with a different body is a `409`.
+first response with `Idempotent-Replay: true`; the same key with a different body is a `409`. While the first request
+with a key is still running, a repeat gets a `409` with `details.retryable: true`: retry it a little later.
 
-Errors look like `{"error": {"code": "validation_failed", "message": "...", "details": {}}}`.
+Bodies may contain only the fields a route takes; an unknown (for example misspelt) field is a `400` that names it.
+Date ranges (`from`, `to`) are half-open; `from` after `to` is a `400`. Times are ISO-8601 with a zone
+(`2026-03-01T00:00:00Z`) on a real calendar day: `2026-02-30` or hour `24` is a `400`.
+
+A request that does not fit the current state is a `409 invalid_state`: paying a paid invoice, voiding or writing off
+one that is not open, or a second refund of a payment while one is in progress (retry when it has finished). A
+webhook's secret is shown once, in the answer that creates it; a replay of that request shows it masked.
+`/openapi.json` lists each route's query parameters, success status, content type and error statuses; it does not
+describe JSON response bodies yet.
+
+Errors look like `{"error": {"code": "validation_failed", "message": "...", "details": {}}}`; `details` is present only
+when there are some.
 
 | Area | Endpoints |
 | --- | --- |

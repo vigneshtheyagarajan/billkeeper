@@ -69,6 +69,7 @@ Requires Node.js 22.13 or newer.
 - [HTTP API](docs/api.md)
 - [Configuration](docs/configuration.md)
 - [Money, rounding and time](docs/money-and-time.md)
+- [Testing](docs/testing.md): the regression suite, how to run it, known bugs
 - [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md)
 
 ## License

@@ -18,11 +18,37 @@ export interface Res {
   readonly status: number;
   readonly body: unknown;
   readonly headers?: Record<string, string>;
+  /** What a replay under the same Idempotency-Key gets instead of `body` (a secret shown once is masked there). */
+  readonly replayBody?: unknown;
   /** Raw text instead of JSON (for CSV and HTML). */
   readonly text?: { readonly contentType: string; readonly content: string };
 }
 
 export type Handler = (req: Req) => Promise<Res> | Res;
+
+/** A query parameter a route reads, for the OpenAPI document. */
+export interface QueryParam {
+  readonly name: string;
+  readonly type: "string" | "integer" | "boolean";
+  readonly format?: string;
+  readonly enum?: readonly string[];
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly default?: string | number | boolean;
+  readonly description?: string;
+}
+
+/** What the OpenAPI document says about a route beyond its method and path (BUG-51). */
+export interface RouteDoc {
+  /** The query parameters the handler reads. */
+  readonly query?: readonly QueryParam[];
+  /** The success status: 201 for routes that create something, 200 (the default) otherwise. */
+  readonly status?: 200 | 201;
+  /** The content types of a text answer; the answer is JSON when absent. */
+  readonly produces?: readonly string[];
+  /** What a write does with its JSON body: needs it ("required", the default), may take it, or ignores it. */
+  readonly body?: "required" | "optional" | "ignored";
+}
 
 export interface Route {
   readonly method: string;
@@ -31,10 +57,11 @@ export interface Route {
   readonly handler: Handler;
   /** Writes are protected by the idempotency-key header when one is sent. */
   readonly write: boolean;
+  readonly doc: RouteDoc;
 }
 
-export function route(method: string, pattern: string, handler: Handler): Route {
-  return { method, pattern, segments: pattern.split("/").filter(Boolean), handler, write: method !== "GET" };
+export function route(method: string, pattern: string, handler: Handler, doc: RouteDoc = {}): Route {
+  return { method, pattern, segments: pattern.split("/").filter(Boolean), handler, write: method !== "GET", doc };
 }
 
 /** Match "/v1/customers/:id" style patterns. Returns the captured params or null. */
@@ -113,7 +140,8 @@ export function send(res: ServerResponse, out: Res, requestId: string): void {
 
 /** Never leak internals: only errors Billkeeper threw on purpose are shown to the client. */
 export function errorResponse(e: unknown): Res {
-  if (isBillingError(e)) return { status: e.status, body: { error: e.toJSON() } };
+  // toJSON() already has the documented shape {"error": {"code", "message", "details"?}} (D56).
+  if (isBillingError(e)) return { status: e.status, body: e.toJSON() };
   return { status: 500, body: { error: { code: "internal_error", message: "something went wrong on our side" } } };
 }
 

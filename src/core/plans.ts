@@ -1,5 +1,5 @@
 import { ValidationError } from "../util/errors.js";
-import { type Obj, asObject, optBool, optEnum, optInt, optMetadata, reqArray, reqCurrency, reqEnum, reqInt, reqString } from "../util/validate.js";
+import { type Obj, asObject, fieldsOf, onlyKeys, optBool, optEnum, optInt, optMetadata, reqArray, reqCurrency, reqEnum, reqInt, reqString } from "../util/validate.js";
 import { exponentOf, isSupportedCurrency } from "./money.js";
 import { type Interval, INTERVAL_UNITS, validateInterval } from "./time.js";
 
@@ -113,13 +113,17 @@ export function validatePricing(p: Pricing): Pricing {
 }
 
 export function parseTier(raw: unknown, i: number): Tier {
-  const o = asObject(raw, `tiers[${i}]`);
+  const o = fieldsOf(raw, ["upTo", "unitAmount", "flatAmount"], `tiers[${i}]`, `tiers[${i}]`);
   const upTo = o.upTo === null || o.upTo === undefined ? null : reqInt(o, "upTo", 1);
   return { upTo, unitAmount: optInt(o, "unitAmount", 0, MAX_AMOUNT) ?? 0, flatAmount: optInt(o, "flatAmount", 0, MAX_AMOUNT) ?? 0 };
 }
 
 export function parsePricing(o: Obj): Pricing {
   const model = reqEnum(o, "model", PRICING_MODELS);
+  const fields: Record<string, readonly string[]> = {
+    flat: ["amount"], per_unit: ["unitAmount"], tiered_graduated: ["tiers"], tiered_volume: ["tiers"], package: ["packageSize", "packageAmount"],
+  };
+  onlyKeys(o, ["model", ...(fields[model] ?? [])], `a ${model} price`);
   switch (model) {
     case "flat":
       return validatePricing({ model, amount: reqInt(o, "amount", 0, MAX_AMOUNT) });
@@ -134,6 +138,7 @@ export function parsePricing(o: Obj): Pricing {
 }
 
 export function parseUsageSpec(o: Obj): UsageSpec {
+  onlyKeys(o, ["meter", "aggregation", "pricing", "includedUnits"], "usage");
   const meter = reqString(o, "meter", 60);
   if (!/^[a-z][a-z0-9_.-]{0,59}$/.test(meter)) throw new ValidationError("meter must start with a lower-case letter and use only a-z, 0-9, _, . and -");
   const pricing = parsePricing(asObject(o.pricing, "usage.pricing"));
@@ -147,11 +152,11 @@ export function parseUsageSpec(o: Obj): UsageSpec {
 }
 
 export function parsePlanInput(body: unknown): PlanInput {
-  const o = asObject(body);
+  const o = fieldsOf(body, ["name", "currency", "interval", "pricing", "usage", "trialDays", "metadata"]);
   const currency = reqCurrency(o);
   if (!isSupportedCurrency(currency)) throw new ValidationError(`currency ${currency} is not supported`);
   exponentOf(currency);
-  const intervalObj = asObject(o.interval, "interval");
+  const intervalObj = fieldsOf(o.interval, ["unit", "count"], "interval", "interval");
   const interval = validateInterval({ unit: reqEnum(intervalObj, "unit", INTERVAL_UNITS), count: optInt(intervalObj, "count", 1, 365) ?? 1 });
   const usageRaw = o.usage;
   return {

@@ -1,0 +1,58 @@
+
+== set up tax, a webhook, a plan with usage and a coupon
+
+== a German consumer starts a 14 day trial with 5 seats
+
+== the trial ends and the first invoice is paid
+Billkeeper
+Invoice INV-2026-000001    status: paid
+Date: 29 Jan 2026    Due: 12 Feb 2026
+Bill to: Anna Example <anna@example.com>
+Period: 29 Jan 2026 to 28 Feb 2026
+
+Description                               Qty    Amount (EUR)
+-------------------------------------------------------------
+Team x 5 (29 Jan 2026 to 28 Feb 2026)       5           75.00
+  discount                                             -15.00
+-------------------------------------------------------------
+Subtotal                                                75.00
+Discount                                               -15.00
+VAT 19%                                                 11.40
+Total                                                   71.40
+Amount due                                               0.00
+
+== usage is recorded, a month passes, the renewal invoice includes it
+Billkeeper
+Invoice INV-2026-000002    status: paid
+Date: 1 Mar 2026    Due: 15 Mar 2026
+Bill to: Anna Example <anna@example.com>
+Period: 28 Feb 2026 to 29 Mar 2026
+
+Description                                                            Qty    Amount (EUR)
+------------------------------------------------------------------------------------------
+Team x 5 (28 Feb 2026 to 29 Mar 2026)                                    5           75.00
+  discount                                                                          -15.00
+api_calls: 16000 used, 10000 included (29 Jan 2026 to 28 Feb 2026)    6000           60.00
+  discount                                                                          -12.00
+------------------------------------------------------------------------------------------
+Subtotal                                                                            135.00
+Discount                                                                            -27.00
+VAT 19%                                                                              20.52
+Total                                                                               128.52
+Amount due                                                                            0.00
+
+== a card starts failing: dunning schedules retries, then the subscription goes unpaid
+subscription: unpaid
+aging: []
+
+== the customer fixes the card and pays the overdue invoice; a partial refund is issued
+credit note CN-2026-000001
+
+== webhook deliveries (no network in the demo, so they are captured)
+23 delivered to https://example.com/hooks; first events: subscription.coupon_applied, subscription.created, subscription.trial_ended, invoice.created, invoice.finalized, invoice.paid
+
+== reports
+MRR: {"EUR":7500}
+events recorded: 41
+
+OK

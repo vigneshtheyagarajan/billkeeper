@@ -17,6 +17,21 @@ const parse = <T>(row: Row | undefined): T | undefined => (row ? (JSON.parse(Str
 const parseAll = <T>(rows: Row[]): T[] => rows.map((r) => JSON.parse(String(r["data"])) as T);
 const json = (v: unknown): string => JSON.stringify(v);
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/**
+ * The lookup key of an email: lower case. SQLite replaces a lone UTF-16 surrogate by U+FFFD when it stores text, which
+ * made different emails share one key (BUG-16), so an email with one is keyed by its UTF-16 code units in hex instead,
+ * behind a NUL that no accepted email contains. Well-formed emails keep the key they always had.
+ */
+export function emailKey(email: string): string {
+  const lower = email.toLowerCase();
+  if (!LONE_SURROGATE.test(lower)) return lower;
+  let hex = "";
+  for (let i = 0; i < lower.length; i++) hex += lower.charCodeAt(i).toString(16).padStart(4, "0");
+  return `\u0000utf16:${hex}`;
+}
+
 export interface Page<T> {
   readonly items: T[];
   /** Pass back as `after` to get the next page; null on the last page. */
@@ -54,7 +69,7 @@ export class Store {
     this.db.run(
       `INSERT INTO customers (id, email_key, deleted, created_at, data) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET email_key = excluded.email_key, deleted = excluded.deleted, data = excluded.data`,
-      c.id, c.email.toLowerCase(), c.deletedAt === null ? 0 : 1, c.createdAt, json(c),
+      c.id, emailKey(c.email), c.deletedAt === null ? 0 : 1, c.createdAt, json(c),
     );
   }
 
@@ -78,11 +93,17 @@ export class Store {
   }
 
   findCustomerByEmail(email: string): Customer | undefined {
-    return parse<Customer>(this.db.get("SELECT data FROM customers WHERE email_key = ? AND deleted = 0", email.toLowerCase()));
+    return parse<Customer>(this.db.get("SELECT data FROM customers WHERE email_key = ? AND deleted = 0", emailKey(email)));
   }
 
   listCustomers(limit: number, after: string | null): Page<Customer> {
     const rows = this.db.all("SELECT data FROM customers WHERE deleted = 0 AND id > ? ORDER BY id LIMIT ?", after ?? "", limit + 1);
+    return pageOf(parseAll<Customer>(rows), limit);
+  }
+
+  /** Every customer, deleted ones included (they keep their ledger and can still be refunded). */
+  listAllCustomers(limit: number, after: string | null): Page<Customer> {
+    const rows = this.db.all("SELECT data FROM customers WHERE id > ? ORDER BY id LIMIT ?", after ?? "", limit + 1);
     return pageOf(parseAll<Customer>(rows), limit);
   }
 
@@ -112,9 +133,10 @@ export class Store {
   // ---- coupons and redemptions
   putCoupon(c: Coupon): void {
     try {
+      // On update the code column follows the document too, so lookups by code find the current code (BUG-15).
       this.db.run(
         `INSERT INTO coupons (id, code, created_at, data) VALUES (?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET data = excluded.data`,
+         ON CONFLICT (id) DO UPDATE SET code = excluded.code, data = excluded.data`,
         c.id, c.code, c.createdAt, json(c),
       );
     } catch (e) {
@@ -463,6 +485,10 @@ export class Store {
     return r ? (JSON.parse(String(r["value"])) as T) : fallback;
   }
 
+  deleteSetting(key: string): void {
+    this.db.run("DELETE FROM settings WHERE key = ?", key);
+  }
+
   setSetting(key: string, value: unknown): void {
     this.db.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, json(value));
   }
@@ -490,6 +516,31 @@ export class Store {
 
   putIdempotent(key: string, requestHash: string, response: string, status: number, now: number): void {
     this.db.run("INSERT OR IGNORE INTO idempotency_keys (key, request_hash, response, status, created_at) VALUES (?, ?, ?, ?, ?)", key, requestHash, response, status, now);
+  }
+
+  /**
+   * Claim a key for a request that is about to run: inserts it as pending (status 0, no response yet). Returns false
+   * when the key exists already, finished or still pending. Together with completeIdempotent/releaseIdempotent this
+   * lets exactly one request with a given key do the work, also across processes sharing the database.
+   */
+  reserveIdempotent(key: string, requestHash: string, now: number): boolean {
+    return this.db.run("INSERT OR IGNORE INTO idempotency_keys (key, request_hash, response, status, created_at) VALUES (?, ?, '', 0, ?)", key, requestHash, now).changes === 1;
+  }
+
+  /** Store the answer of the request that reserved the key. */
+  completeIdempotent(key: string, response: string, status: number): void {
+    this.db.run("UPDATE idempotency_keys SET response = ?, status = ? WHERE key = ? AND status = 0", response, status, key);
+  }
+
+  /** Give a pending key back (the request failed, or its reservation went stale), so it can be used again. */
+  releaseIdempotent(key: string): void {
+    this.db.run("DELETE FROM idempotency_keys WHERE key = ? AND status = 0", key);
+  }
+
+  /** When a key was reserved or stored, or undefined if it is unknown. */
+  idempotentCreatedAt(key: string): number | undefined {
+    const r = this.db.get("SELECT created_at FROM idempotency_keys WHERE key = ?", key);
+    return r ? Number(r["created_at"]) : undefined;
   }
 
   purgeIdempotent(olderThan: number): number {

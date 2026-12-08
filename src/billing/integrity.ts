@@ -34,7 +34,8 @@ export function verifyIntegrity(ctx: Ctx): IntegrityReport {
   const bad = (check: string, subject: string, message: string, severity: Finding["severity"] = "error"): void => void findings.push({ severity, check, subject, message });
   const counts = { customers: 0, invoices: 0, subscriptions: 0, payments: 0 };
 
-  for (const c of pages((after) => ctx.store.listCustomers(500, after))) {
+  // Deleted customers too: they keep their ledger, may hold credit, and can still get card refunds.
+  for (const c of pages((after) => ctx.store.listAllCustomers(500, after))) {
     counts.customers += 1;
     const entries = ctx.store.listBalanceEntries(c.id);
     const ledger = entries.reduce((s, e) => s + e.amount, 0);
@@ -55,7 +56,8 @@ export function verifyIntegrity(ctx: Ctx): IntegrityReport {
     } catch (e) {
       bad("invoice-arithmetic", inv.id, e instanceof Error ? e.message : String(e));
     }
-    const m = inv.number ? /^[A-Z]+-(\d{4})-(\d+)$/.exec(inv.number) : null;
+    // Year and number are the last two dash-separated parts, so a prefix may contain dashes itself (BUG-24).
+    const m = inv.number ? /^.+-(\d{4})-(\d+)$/.exec(inv.number) : null;
     if (inv.number && !m) bad("invoice-number-format", inv.id, `unexpected invoice number ${inv.number}`, "warning");
     if (m) {
       const year = Number(m[1]);
