@@ -40,12 +40,12 @@ function databaseAt(path: string, n: number): void {
 
 const ALL_TABLES = [
   "balance_entries", "coupons", "credit_notes", "customers", "deliveries", "events", "idempotency_keys", "invoices", "payments", "plans",
-  "redemptions", "refunds", "schema_migrations", "sequences", "settings", "subscriptions", "tax_rates", "usage_records", "webhooks",
+  "redemptions", "refunds", "scheduled_changes", "schema_migrations", "sequences", "settings", "subscriptions", "tax_rates", "usage_records", "webhooks",
 ];
 
 describe("the migration list", () => {
-  it("is numbered 1, 2, 3 without gaps or duplicates, each with a name", () => {
-    expect(MIGRATIONS.map((m) => m.version)).toEqual([1, 2, 3]);
+  it("is numbered 1, 2, 3, 4 without gaps or duplicates, each with a name", () => {
+    expect(MIGRATIONS.map((m) => m.version)).toEqual([1, 2, 3, 4]);
     for (const m of MIGRATIONS) expect(m.name.length).toBeGreaterThan(0);
   });
 });
@@ -53,7 +53,7 @@ describe("the migration list", () => {
 describe("applying migrations", () => {
   it("builds a fresh database with every table and index, recording each step", () => {
     const db = open(join(useTempDir(), "fresh.db"));
-    expect(db.schemaVersion()).toBe(3);
+    expect(db.schemaVersion()).toBe(4);
     expect(tables(db)).toEqual(ALL_TABLES);
     expect(applied(db).map((m) => [m.version, m.name])).toEqual(MIGRATIONS.map((m) => [m.version, m.name]));
     const indexes = db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'").map((r) => String(r["name"]));
@@ -68,7 +68,7 @@ describe("applying migrations", () => {
     const second = new Db(path);
     onTestFinished(() => closeQuietly(second));
     expect(applied(second)).toEqual(before); // same rows, same applied_at
-    expect(second.schemaVersion()).toBe(3);
+    expect(second.schemaVersion()).toBe(4);
   });
 
   it("brings a database that is one step behind up to date, keeping its data and its history", () => {
@@ -78,12 +78,13 @@ describe("applying migrations", () => {
     raw.exec(`INSERT INTO customers (id, email_key, deleted, created_at, data) VALUES ('cus_old', 'old@example.test', 0, 1, '{"id":"cus_old"}')`);
     raw.close();
     const db = open(path);
-    expect(db.schemaVersion()).toBe(3);
+    expect(db.schemaVersion()).toBe(4);
     expect(tables(db)).toEqual(ALL_TABLES);
     expect(applied(db)).toEqual([
       { version: 1, name: MIGRATIONS[0]?.name, appliedAt: 1001 },
       { version: 2, name: MIGRATIONS[1]?.name, appliedAt: 1002 },
       { version: 3, name: MIGRATIONS[2]?.name, appliedAt: expect.any(Number) },
+      { version: 4, name: MIGRATIONS[3]?.name, appliedAt: expect.any(Number) },
     ]);
     expect(db.get("SELECT id FROM customers")).toEqual({ id: "cus_old" });
   });
@@ -92,7 +93,7 @@ describe("applying migrations", () => {
     const path = join(useTempDir(), "behind2.db");
     databaseAt(path, 1);
     const db = open(path);
-    expect(db.schemaVersion()).toBe(3);
+    expect(db.schemaVersion()).toBe(4);
     expect(tables(db)).toEqual(ALL_TABLES);
   });
 

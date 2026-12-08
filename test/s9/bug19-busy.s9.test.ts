@@ -1,6 +1,6 @@
 /**
  * Slice 9, item 3: BUG-19 fixed. Db used to set `PRAGMA busy_timeout` after `PRAGMA journal_mode = WAL`, so when
- * another process held a lock on the file, opening failed at once with "database is locked". The busy timeout now
+ * another process held a lock on the file, opening failed at once with "database is busy". The busy timeout now
  * comes first, and opening waits for the lock (up to 5 s) instead.
  *
  * Another process (test/s9/workers/hold-lock.ts) holds an exclusive lock on a fresh file for 800 ms while this process
@@ -19,10 +19,10 @@ describe("two connections on one file (BUG-19 fixed)", () => {
     const holder = spawnWorker("hold-lock.ts", [path, "800"]);
     await holder.waitFor("locked");
     const started = performance.now();
-    const store = Store.open(path); // before the fix: throws "database is locked" at once
+    const store = Store.open(path); // before the fix: throws "database is busy" at once
     const waited = performance.now() - started;
     try {
-      expect(store.db.schemaVersion()).toBe(3);
+      expect(store.db.schemaVersion()).toBe(4);
       expect(waited).toBeGreaterThan(300); // it really waited for the other process
       expect(waited).toBeLessThan(5000); // and did not use up the whole busy timeout
       store.putCustomer({ id: "cus_after_lock", email: "after@example.test", name: "After", currency: null, country: null, region: null, taxId: null, business: false, balance: 0, metadata: {}, createdAt: 0, deletedAt: null });
@@ -35,12 +35,12 @@ describe("two connections on one file (BUG-19 fixed)", () => {
     expect(done.stdout).toBe("locked\nreleased\n");
   }, 30_000);
 
-  it("still gives up, with \"database is locked\", when the lock outlasts the 5 s busy timeout", async () => {
+  it("still gives up, with \"database is busy\", when the lock outlasts the 5 s busy timeout", async () => {
     const path = join(useTempDir(), "held-long.db");
     const holder = spawnWorker("hold-lock.ts", [path, "5400"]);
     await holder.waitFor("locked");
     const started = performance.now();
-    expect(() => Store.open(path)).toThrow(/database is locked/);
+    expect(() => Store.open(path)).toThrow(/database is busy/);
     expect(performance.now() - started).toBeGreaterThan(4500);
     await holder.done;
   }, 30_000);

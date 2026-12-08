@@ -1,7 +1,11 @@
 import { ValidationError } from "../util/errors.js";
 import { fieldsOf, optBool, optString, reqInt, reqString } from "../util/validate.js";
 
-export type PaymentStatus = "succeeded" | "failed";
+/**
+ * "duplicate": a second record of a gateway charge that was already recorded (left by the 0.1.0 replay bug and marked
+ * by `billkeeper replay-credits --reverse`). It counts nowhere: not as money received, not as refundable.
+ */
+export type PaymentStatus = "succeeded" | "failed" | "duplicate";
 
 export interface Payment {
   readonly id: string;

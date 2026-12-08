@@ -17,6 +17,8 @@ describe("loadConfig", () => {
       sellerName: "Billkeeper",
       tickMs: 30_000,
       allowPrivateWebhookHosts: false,
+      busyTimeoutMs: 5000,
+      log: true,
     });
   });
 
@@ -33,7 +35,7 @@ describe("loadConfig", () => {
       BILLKEEPER_ALLOW_PRIVATE_WEBHOOKS: "1",
     })).toEqual({
       dbPath: "/var/lib/billing.db", apiKey: "k".repeat(24), port: 9000, host: "0.0.0.0", invoicePrefix: "ACME", dueDays: 30,
-      sellerName: "Acme Ltd", tickMs: 5000, allowPrivateWebhookHosts: true,
+      sellerName: "Acme Ltd", tickMs: 5000, allowPrivateWebhookHosts: true, busyTimeoutMs: 5000, log: true,
     });
   });
 
@@ -64,8 +66,12 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ [key]: value })).toThrow(new RegExp(key));
   });
 
-  it.each(["true", "yes", "on", "0", "TRUE", " 1"])("allows private webhook hosts only for exactly \"1\", not %j", (v) => {
-    expect(loadConfig({ BILLKEEPER_ALLOW_PRIVATE_WEBHOOKS: v }).allowPrivateWebhookHosts).toBe(false);
+  it.each(["true", "yes", "on", "TRUE", " 1"])("allows private webhook hosts only for exactly \"1\" (and refuses %j as a mistake)", (v) => {
+    expect(() => loadConfig({ BILLKEEPER_ALLOW_PRIVATE_WEBHOOKS: v })).toThrow(/must be 1 or 0/);
+  });
+
+  it("\"0\" keeps private webhook hosts refused", () => {
+    expect(loadConfig({ BILLKEEPER_ALLOW_PRIVATE_WEBHOOKS: "0" }).allowPrivateWebhookHosts).toBe(false);
   });
 
   it("reads process.env when no environment is passed", () => {

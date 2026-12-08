@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { HELP } from "../../src/cli/index.js";
 import { revenueReport } from "../../src/billing/reports.js";
 import { Store } from "../../src/storage/store.js";
 import { API_KEY, makeBilling, useTempDir, webhookFixture } from "../helpers/index.js";
@@ -19,26 +20,6 @@ import { type CliWorld, buildCliWorld, runCli, spawnCli } from "./cli.s8.js";
 
 vi.mock("../../src/util/ids.js", async (importOriginal) => (await import("../helpers/sequentialIds.js")).sequentialIds(await importOriginal()));
 
-const HELP = `billkeeper <command> [options]
-
-Commands
-  serve                       run the HTTP API and the background billing loop
-  run                         bill everything that is due now, then deliver webhooks
-  overview                    subscriptions by status, MRR, open invoices
-  mrr                         monthly recurring revenue by plan
-  aging                       open invoices by how overdue they are
-  revenue [--from D --to D]   invoiced, collected, refunded and tax for a date range
-  invoices [--status S]       list invoices
-  invoice <id|number>         print one invoice as text
-  customers                   list customers
-  events [--after N]          print the event log
-  verify                      re-check balances, invoice arithmetic and numbering
-  backup <file>               write a consistent copy of the database
-  migrate                     open the database and apply pending migrations
-
-Environment: BILLKEEPER_DB, BILLKEEPER_API_KEY, BILLKEEPER_PORT, BILLKEEPER_HOST (see docs/configuration.md)
-The command line ships with a fake payment gateway; plug in a real PaymentGateway when embedding the library.
-`;
 
 let dir: string;
 let db: string;
@@ -193,7 +174,7 @@ describe("read-only commands, pinned", () => {
   });
 
   it("migrate prints the schema version", async () => {
-    expect(await cli(["migrate"])).toEqual({ code: 0, err: "", out: "schema version 3\n" });
+    expect(await cli(["migrate"])).toEqual({ code: 0, err: "", out: "schema version 4: already up to date, nothing to do\n" });
   });
 });
 
@@ -206,7 +187,7 @@ describe("commands that write", () => {
     expect(await runCli(["verify"], { BILLKEEPER_DB: copy })).toEqual({
       code: 2,
       err: "",
-      out: `checked 4 customers, 4 invoices, 5 subscriptions, 4 payments\nERROR [balance-ledger] ${world.ada}: balance is 700 but the ledger adds up to 0\nPROBLEMS FOUND\n`,
+      out: `checked 4 customers, 4 invoices, 5 subscriptions, 4 payments\nERROR [balance-ledger] ${world.ada}: balance is 700 but the ledger adds up to 0\n  what to do: Stop manual balance edits; restore the balance from the ledger (the ledger is the record) after finding which write skipped it.\nPROBLEMS FOUND\n`,
     });
   });
 
@@ -395,7 +376,7 @@ describe("serve (a child process)", () => {
       const child = spawnCli(["serve"], { BILLKEEPER_DB: db, BILLKEEPER_API_KEY: API_KEY, BILLKEEPER_PORT: String(port) });
       expect(await child.code).toBe(1);
       expect(child.output().out).toBe("");
-      expect(child.output().err).toMatch(/^error: .*EADDRINUSE.*\n$/);
+      expect(child.output().err).toMatch(/^error: cannot listen on [^\n]*: the port is already in use\n$/);
     } finally {
       await new Promise<void>((resolve) => taken.close(() => resolve()));
     }

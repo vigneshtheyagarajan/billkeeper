@@ -52,7 +52,7 @@ describe("the answer", () => {
     expect(r.headers["content-type"]).toBe("text/plain; version=0.0.4");
     expect(r.headers["cache-control"]).toBe("no-store");
     expect(r.headers["x-content-type-options"]).toBe("nosniff");
-    expect([...parsePrometheus(r.text).keys()]).toHaveLength(8);
+    expect([...parsePrometheus(r.text).keys()]).toHaveLength(10); // the eight, and the two of webhook deliveries once there is one
   });
 
   it("answers only GET: HEAD and POST are 405 (D52)", async () => {

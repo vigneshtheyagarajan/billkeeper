@@ -1,7 +1,7 @@
 /**
  * Slice 8, item 8 (first half): the demo (examples/demo.ts) run as `npm run demo` runs it, in its own process.
  * Two runs print exactly the same thing, in the suite's time zone and in another one, and that output is the one
- * pinned in test/s8/demo.expected.txt (captured from the unchanged baseline, so the demo's output must not change).
+ * pinned in test/s8/demo.expected.txt (captured from the unchanged baseline, so the demo output must not change).
  * The second half (demo-db.s8.test.ts) checks every number the demo prints against the database it wrote.
  */
 import { spawn } from "node:child_process";

@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 import { COUPON_FIELDS } from "../../src/core/discounts.js";
 import { type TestBilling, errorOf, useBilling } from "../helpers/index.js";
+import { SCHEDULE_FIELDS } from "../../src/core/schedule.js";
 import { fingerprint, startApi } from "../s8/http.s8.js";
 import { ROUTES, World, routeKey } from "../s8/routes.s8.js";
 
@@ -36,7 +37,11 @@ const REFUSAL: Record<string, string> = {
   "POST /v1/catalog": "expected one of: version, exportedAt, plans, coupons, taxRates, taxConfig, dunning",
   "POST /v1/webhooks": "expected one of: url, events",
   "PATCH /v1/webhooks/:id": "expected one of: active",
+  "POST /v1/subscriptions/:id/scheduled-changes": `expected one of: ${SCHEDULE_FIELDS.join(", ")}`,
 };
+
+/** Takes no body at all: anything but an empty object is refused as a whole ("this request takes no body"), with no field to name. */
+const TAKES_NO_BODY = ["POST /v1/subscriptions/:id/scheduled-changes/:changeId/cancel"];
 
 const WRITES = ROUTES.filter((r) => r.method !== "GET");
 
@@ -45,9 +50,9 @@ async function world(): Promise<{ t: TestBilling; w: World; api: Awaited<ReturnT
   return { t, w: new World(t), api: await startApi(t) };
 }
 
-it("covers all 29 write routes: 20 read a body, 9 take none (D57)", () => {
-  expect(WRITES).toHaveLength(29);
-  expect(WRITES.filter((r) => r.body === "required" || r.body === "optional").map(routeKey).sort()).toEqual(Object.keys(REFUSAL).sort());
+it("covers all 31 write routes: 22 read a body, 9 take none (D57)", () => {
+  expect(WRITES).toHaveLength(31);
+  expect(WRITES.filter((r) => r.body === "required" || r.body === "optional").map(routeKey).sort()).toEqual([...Object.keys(REFUSAL), ...TAKES_NO_BODY].sort());
   expect(WRITES.filter((r) => r.body === "ignored")).toHaveLength(9);
 });
 

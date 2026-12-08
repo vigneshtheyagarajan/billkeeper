@@ -12,7 +12,7 @@ import {
 import { divRound, money } from "../core/money.js";
 import { chargeFor, usageCharge } from "../core/pricing.js";
 import type { Plan } from "../core/plans.js";
-import { chargeDescription, creditDescription } from "../core/proration.js";
+import { type ProrationBehavior, chargeDescription, creditDescription, prorate, unusedCredit } from "../core/proration.js";
 import type { Subscription } from "../core/subscription.js";
 import { isReverseCharge, selectRates } from "../core/tax.js";
 import { aggregate } from "../core/usage.js";
@@ -185,4 +185,144 @@ export function finalUsageLine(ctx: Ctx, sub: Subscription, plan: Plan, start: n
 
 export function zeroMoney(currency: string) {
   return money(0, currency);
+}
+
+/**
+ * How a mid-period change is priced:
+ * - "list" (immediate changes, unchanged since 0.1.0): a same-interval change credits the old list price and charges
+ *   the new list price for the rest of the period; an interval change credits what the period invoice charged for
+ *   its subscription line and bills the new period without the coupon.
+ * - "paid" (scheduled changes): both credit what the period cost on its current terms after its discount, a
+ *   same-interval change charges the new price at that same discount, and an interval change bills the new period
+ *   with the coupon like a renewal. Without a discount and with one change per period the two are identical.
+ */
+export type ProrationBasis = "list" | "paid";
+
+export interface PlanChangeBilling {
+  readonly customer: Customer;
+  /** The subscription before and after the change. */
+  readonly before: Subscription;
+  readonly after: Subscription;
+  readonly oldPlan: Plan;
+  readonly newPlan: Plan;
+  /** When the change takes effect: now for an immediate change, effectiveAt for a scheduled one. */
+  readonly at: number;
+  readonly behavior: ProrationBehavior;
+  /** The interval changed, so a new period started at `at`. */
+  readonly reanchored: boolean;
+  readonly basis: ProrationBasis;
+  /** A scheduled change: its id goes on every line it causes (not on usage that was used anyway). */
+  readonly scheduledChangeId?: string;
+}
+
+/** Mark lines as caused by a scheduled change; usage lines are billed anyway, so they are left alone. */
+function tag(lines: LineInput[], scheduledChangeId: string | undefined): LineInput[] {
+  return scheduledChangeId === undefined ? lines : lines.map((l) => (l.kind === "usage" ? l : { ...l, scheduledChangeId }));
+}
+
+/** amount x num / den for the "paid" basis, in BigInt (the products exceed 2^53), rounded half-up once. */
+function exactShare(amount: number, num: bigint, den: bigint): number {
+  return Number(divRound(BigInt(amount) * num, den, "half_up"));
+}
+
+/**
+ * What the current period cost relative to its list price: (subscription line after discount) / (list), from the
+ * invoice that started the period. `creditable` is false when that invoice was voided or written off.
+ */
+function periodDiscount(ctx: Ctx, sub: Subscription): { paid: bigint; list: bigint; creditable: boolean } {
+  const inv = ctx.store.findInvoiceForPeriod(sub.id, sub.currentPeriodStart);
+  const lines = inv ? inv.lines.filter((l) => l.kind === "subscription") : [];
+  const list = lines.reduce((s, l) => s + l.amount, 0);
+  const paid = lines.reduce((s, l) => s + l.amount - l.discountAmount, 0);
+  if (!inv || list <= 0) return { paid: 1n, list: 1n, creditable: true };
+  return { paid: BigInt(paid), list: BigInt(list), creditable: inv.status !== "void" && inv.status !== "uncollectible" };
+}
+
+/**
+ * The invoice for a plan or quantity change in the middle of a period, shared by immediate and scheduled changes.
+ * - Same interval: credit the unused old price and charge the new one for the rest of the period. With behavior
+ *   "none" nothing is invoiced (the new price starts at the next renewal).
+ * - New interval (re-anchored): a new period starts at `at`, so it is always invoiced in full, together with the old
+ *   plan's usage so far. The unused part of what was paid for the old period is credited unless behavior is "none".
+ * Nothing is invoiced during a trial. Returns null when there is nothing to invoice.
+ */
+export function billPlanChange(ctx: Ctx, c: PlanChangeBilling): Invoice | null {
+  const { before, after, oldPlan, newPlan, at } = c;
+  if (before.status === "trialing") return null;
+  if (c.behavior === "none" && !c.reanchored) return null;
+  if (c.basis === "paid") return billPlanChangeAsPaid(ctx, c);
+  let lines: LineInput[];
+  let periodStart: number | null = null;
+  let periodEnd: number | null = null;
+  if (c.reanchored) {
+    const credit = c.behavior === "none" ? 0 : unusedCredit(money(paidForPeriod(ctx, before), oldPlan.currency), before.currentPeriodStart, before.currentPeriodEnd, at).amount;
+    lines = [
+      ...prorationLines(newPlan, oldPlan, credit, 0, at, before.currentPeriodEnd),
+      subscriptionLine(newPlan, after.quantity, after.currentPeriodStart, after.currentPeriodEnd),
+    ];
+    periodStart = after.currentPeriodStart;
+    periodEnd = after.currentPeriodEnd;
+    const ended = usageLine(ctx, before, oldPlan, before.currentPeriodStart, at);
+    if (ended) lines.push(ended);
+  } else {
+    // The credit is for what was paid (after the coupon; nothing for an unpaid period), not the list price (BUG-22).
+    const oldAmount = money(paidPriceForChange(ctx, before, chargeFor(oldPlan.pricing, before.quantity, oldPlan.currency).amount.amount), oldPlan.currency);
+    const newAmount = chargeFor(newPlan.pricing, after.quantity, newPlan.currency).amount;
+    const p = prorate({ oldAmount, newAmount, periodStart: before.currentPeriodStart, periodEnd: before.currentPeriodEnd, at, behavior: c.behavior });
+    lines = prorationLines(newPlan, oldPlan, p.credit.amount, p.charge.amount, at, before.currentPeriodEnd);
+  }
+  if (lines.length === 0) return null;
+  // The invoice of a new period (after an interval change) carries the coupon like every renewal (BUG-21); proration
+  // lines are not discountable by default, so only the subscription and usage lines are discounted.
+  return issue(ctx, { customer: c.customer, subscription: after, currency: newPlan.currency, lines, periodStart, periodEnd, applyCoupon: c.reanchored });
+}
+
+/** The "paid" basis of billPlanChange (scheduled changes). Same lines and descriptions as "list" when nothing was discounted. */
+function billPlanChangeAsPaid(ctx: Ctx, c: PlanChangeBilling): Invoice | null {
+  const { before, after, oldPlan, newPlan, at } = c;
+  const d = periodDiscount(ctx, before);
+  const rem = BigInt(Math.min(before.currentPeriodEnd - before.currentPeriodStart, Math.max(0, before.currentPeriodEnd - at)));
+  const len = BigInt(before.currentPeriodEnd - before.currentPeriodStart);
+  const oldList = chargeFor(oldPlan.pricing, before.quantity, oldPlan.currency).amount.amount;
+  const credit = c.behavior === "none" || !d.creditable ? 0 : exactShare(oldList, d.paid * rem, d.list * len);
+  const discounted = d.paid !== d.list;
+  let lines: LineInput[];
+  let periodStart: number | null = null;
+  let periodEnd: number | null = null;
+  if (c.reanchored) {
+    lines = [...prorationLines(newPlan, oldPlan, credit, 0, at, before.currentPeriodEnd), subscriptionLine(newPlan, after.quantity, after.currentPeriodStart, after.currentPeriodEnd)];
+    periodStart = after.currentPeriodStart;
+    periodEnd = after.currentPeriodEnd;
+    const ended = usageLine(ctx, before, oldPlan, before.currentPeriodStart, at);
+    if (ended) lines.push(ended);
+  } else {
+    const newList = chargeFor(newPlan.pricing, after.quantity, newPlan.currency).amount.amount;
+    const charge = c.behavior === "none" ? 0 : exactShare(newList, d.paid * rem, d.list * len);
+    lines = prorationLines(newPlan, oldPlan, credit, charge, at, before.currentPeriodEnd);
+    if (discounted) lines = lines.map((l) => ({ ...l, description: `${l.description}, at this period's discount` }));
+  }
+  if (lines.length === 0) return null;
+  // A re-anchored period is a new billing period like a renewal, so it gets the coupon (and uses up one of its invoices).
+  return issue(ctx, { customer: c.customer, subscription: after, currency: newPlan.currency, lines: tag(lines, c.scheduledChangeId), periodStart, periodEnd, applyCoupon: c.reanchored });
+}
+
+/**
+ * What ending a subscription at `at` (before its period is over) bills, shared by immediate and scheduled
+ * cancellations: the usage so far on its own invoice, and optionally the unused part of the paid period as credit.
+ * Only active and past-due subscriptions are billed; `sub` is the subscription before it was canceled.
+ */
+export function billEarlyEnd(ctx: Ctx, sub: Subscription, plan: Plan, at: number, creditUnused: boolean, scheduledChangeId?: string): { invoice: Invoice | null; credited: number } {
+  let invoice: Invoice | null = null;
+  let credited = 0;
+  if (sub.status === "active" || sub.status === "past_due") {
+    const usage = finalUsageLine(ctx, sub, plan, sub.currentPeriodStart, at);
+    // The final usage is billed now rather than at the period end because of the change: it carries the change's id.
+    const line = usage && scheduledChangeId !== undefined ? { ...usage, scheduledChangeId } : usage;
+    if (line) invoice = issue(ctx, { customer: ctx.store.requireCustomer(sub.customerId), subscription: sub, currency: plan.currency, lines: [line], periodStart: null, periodEnd: null, applyCoupon: false });
+    if (creditUnused) {
+      credited = unusedCredit(money(paidForPeriod(ctx, sub, { withTax: true }), plan.currency), sub.currentPeriodStart, sub.currentPeriodEnd, at).amount;
+      if (credited > 0) ctx.store.adjustBalance(sub.customerId, credited, "unused time after cancellation", sub.id, ctx.clock.now());
+    }
+  }
+  return { invoice, credited };
 }

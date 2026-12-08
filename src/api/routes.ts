@@ -1,3 +1,4 @@
+import { getChange, listChanges, parseChangeQuery, viewById } from "../billing/change-api.js";
 import { dispatchDue } from "../billing/dispatcher.js";
 import type { Billing } from "../billing/engine.js";
 import { verifyIntegrity } from "../billing/integrity.js";
@@ -7,6 +8,7 @@ import { collectMetrics } from "../billing/metrics.js";
 import { listCurrencies } from "../core/currencies.js";
 import { exportCatalog, importCatalog } from "../billing/catalog.js";
 import { agingReport, checkRange, mrrReport, overview, revenueReport } from "../billing/reports.js";
+import { mrrForecast, parseForecastQuery } from "../billing/forecast.js";
 import { parseCouponActive } from "../core/discounts.js";
 import { invoicesToCsv, renderInvoiceHtml, renderInvoiceText } from "../core/render.js";
 import type { TaxConfig } from "../core/tax.js";
@@ -14,7 +16,7 @@ import { maskSecret, newSecret, parseWebhookActive, parseWebhookInput } from "..
 import { NotFoundError, StateError, ValidationError } from "../util/errors.js";
 import { idFor } from "../util/ids.js";
 import { fieldsOf, optEnum, optString, parseTimestamp, reqArray, reqInt, reqString } from "../util/validate.js";
-import { type QueryParam, type Route, type RouteDoc, created, ok, parseLimit, route } from "./http.js";
+import { type Route, created, ok, parseLimit, route } from "./http.js";
 import type { ServerOptions } from "./server.js";
 
 function timeQuery(q: URLSearchParams, key: string, fallback: number): number {
@@ -34,59 +36,16 @@ function parseTaxConfig(body: unknown): TaxConfig {
   };
 }
 
-// ---- what the OpenAPI document says beyond method and path (BUG-51), by "METHOD pattern"
-const LIMIT = (max: number, fallback: number): QueryParam => ({ name: "limit", type: "integer", minimum: 1, maximum: max, default: fallback, description: "How many items to return." });
-const AFTER: QueryParam = { name: "after", type: "string", description: "The cursor: pass the `next` of the previous page." };
-const TIME = (name: "from" | "to", description: string): QueryParam => ({ name, type: "string", format: "date-time", description: `${description} An ISO-8601 time with a zone.` });
-const RANGE = [TIME("from", "Start of the range, included."), TIME("to", "End of the range, excluded.")];
-const SUB_STATUS: QueryParam = { name: "status", type: "string", enum: ["trialing", "active", "past_due", "paused", "unpaid", "canceled"] };
-const INV_STATUS: QueryParam = { name: "status", type: "string", enum: ["draft", "open", "paid", "void", "uncollectible"] };
-
-export const ROUTE_DOCS: Readonly<Record<string, RouteDoc>> = {
-  "POST /v1/customers": { status: 201 },
-  "GET /v1/customers": { query: [LIMIT(200, 50), AFTER] },
-  "DELETE /v1/customers/:id": { body: "ignored" },
-  "GET /v1/customers/:id/invoices": { query: [INV_STATUS] },
-  "GET /v1/customers/:id/statement": { query: RANGE },
-  "POST /v1/plans": { status: 201 },
-  "GET /v1/plans": { query: [{ name: "active", type: "boolean", description: "true lists only the active plans." }] },
-  "POST /v1/coupons": { status: 201 },
-  "POST /v1/tax-rates": { status: 201 },
-  "POST /v1/subscriptions": { status: 201 },
-  "GET /v1/subscriptions": { query: [SUB_STATUS, LIMIT(200, 50), AFTER] },
-  "POST /v1/subscriptions/:id/cancel": { body: "optional" },
-  "POST /v1/subscriptions/:id/undo-cancel": { body: "ignored" },
-  "POST /v1/subscriptions/:id/pause": { body: "optional" },
-  "POST /v1/subscriptions/:id/resume": { body: "ignored" },
-  "POST /v1/subscriptions/:id/usage": { status: 201 },
-  "GET /v1/invoices": { query: [INV_STATUS, LIMIT(200, 50), AFTER] },
-  "GET /v1/invoices/:id/render": { query: [{ name: "format", type: "string", enum: ["text", "html"], default: "text" }], produces: ["text/plain; charset=utf-8", "text/html; charset=utf-8"] },
-  "POST /v1/invoices/:id/pay": { body: "ignored" },
-  "POST /v1/invoices/:id/void": { body: "ignored" },
-  "POST /v1/invoices/:id/uncollectible": { body: "ignored" },
-  "POST /v1/refunds": { status: 201 },
-  "GET /v1/exports/invoices.csv": { query: RANGE, produces: ["text/csv; charset=utf-8"] },
-  "POST /v1/run": { body: "ignored" },
-  "GET /v1/reports/revenue": { query: RANGE },
-  "GET /metrics": { produces: ["text/plain; version=0.0.4"] },
-  "GET /v1/search/customers": { query: [{ name: "q", type: "string", description: "Text to look for in email and name." }, LIMIT(200, 50)] },
-  "GET /v1/search/invoices": {
-    query: [
-      INV_STATUS, { name: "customerId", type: "string" }, { name: "minTotal", type: "integer", description: "In minor units." }, { name: "maxTotal", type: "integer", description: "In minor units." },
-      ...RANGE, { name: "overdue", type: "boolean", description: "true keeps only open invoices past their due date." }, LIMIT(1000, 100),
-    ],
-  },
-  "GET /v1/events": {
-    query: [{ name: "after", type: "integer", minimum: 0, default: 0, description: "The cursor: the last event number seen." }, LIMIT(500, 100), { name: "type", type: "string" }, { name: "customerId", type: "string" }],
-  },
-  "POST /v1/webhooks": { status: 201 },
-  "DELETE /v1/webhooks/:id": { body: "ignored" },
-  "GET /v1/webhooks/:id/deliveries": { query: [LIMIT(200, 50)] },
-  "POST /v1/webhooks/dispatch": { body: "ignored" },
-};
+/** The list query of scheduled changes; a parameter given twice is refused rather than silently taking the first. */
+function changeQuery(q: URLSearchParams) {
+  const names = [...q.keys()];
+  const twice = names.filter((n, i) => names.indexOf(n) !== i);
+  if (twice.length > 0) throw new ValidationError(`${twice[0]} is given more than once; give one value, or several separated by commas`);
+  return parseChangeQuery((n) => q.get(n), names);
+}
 
 export function buildRoutes(b: Billing, options: ServerOptions): Route[] {
-  return routeTable(b, options).map((r) => ({ ...r, doc: ROUTE_DOCS[`${r.method} ${r.pattern}`] ?? r.doc }));
+  return routeTable(b, options);
 }
 
 function routeTable(b: Billing, options: ServerOptions): Route[] {
@@ -144,6 +103,17 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
       return out.duplicate ? ok(out) : created(out);
     }),
 
+    // ---- scheduled changes (0.2): strict input, see docs/api.md
+    route("POST", "/v1/subscriptions/:id/scheduled-changes", (r) => created(viewById(b.ctx, b.scheduleChange(r.params["id"] as string, r.body)))),
+    route("GET", "/v1/subscriptions/:id/scheduled-changes", (r) => ok(listChanges(b.ctx, r.params["id"] as string, changeQuery(r.query)))),
+    route("GET", "/v1/subscriptions/:id/scheduled-changes/:changeId", (r) => ok(getChange(b.ctx, r.params["id"] as string, r.params["changeId"] as string))),
+    route("POST", "/v1/subscriptions/:id/scheduled-changes/:changeId/cancel", (r) => {
+      if (r.body !== undefined && !(typeof r.body === "object" && r.body !== null && !Array.isArray(r.body) && Object.keys(r.body).length === 0)) {
+        throw new ValidationError("this request takes no body");
+      }
+      return ok(viewById(b.ctx, b.cancelScheduledChange(r.params["id"] as string, r.params["changeId"] as string)));
+    }),
+
     // ---- invoices and payments
     route("GET", "/v1/invoices", (r) => ok(s.listInvoices(r.query.get("status"), parseLimit(r.query), r.query.get("after")))),
     route("GET", "/v1/invoices/:id", (r) => ok(s.requireInvoice(r.params["id"] as string))),
@@ -172,6 +142,7 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
     route("POST", "/v1/run", async () => ok(await b.runDue())),
     route("GET", "/v1/reports/overview", () => ok(overview(b.ctx))),
     route("GET", "/v1/reports/mrr", () => ok(mrrReport(b.ctx))),
+    route("GET", "/v1/reports/mrr-forecast", (r) => ok(mrrForecast(b.ctx, parseForecastQuery((n) => r.query.get(n), [...r.query.keys()])))),
     route("GET", "/v1/reports/aging", () => ok({ buckets: agingReport(b.ctx, b.clock.now()) })),
     route("GET", "/v1/reports/revenue", (r) => {
       const to = timeQuery(r.query, "to", b.clock.now() + 1);

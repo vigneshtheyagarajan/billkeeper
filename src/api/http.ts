@@ -26,30 +26,6 @@ export interface Res {
 
 export type Handler = (req: Req) => Promise<Res> | Res;
 
-/** A query parameter a route reads, for the OpenAPI document. */
-export interface QueryParam {
-  readonly name: string;
-  readonly type: "string" | "integer" | "boolean";
-  readonly format?: string;
-  readonly enum?: readonly string[];
-  readonly minimum?: number;
-  readonly maximum?: number;
-  readonly default?: string | number | boolean;
-  readonly description?: string;
-}
-
-/** What the OpenAPI document says about a route beyond its method and path (BUG-51). */
-export interface RouteDoc {
-  /** The query parameters the handler reads. */
-  readonly query?: readonly QueryParam[];
-  /** The success status: 201 for routes that create something, 200 (the default) otherwise. */
-  readonly status?: 200 | 201;
-  /** The content types of a text answer; the answer is JSON when absent. */
-  readonly produces?: readonly string[];
-  /** What a write does with its JSON body: needs it ("required", the default), may take it, or ignores it. */
-  readonly body?: "required" | "optional" | "ignored";
-}
-
 export interface Route {
   readonly method: string;
   readonly pattern: string;
@@ -57,11 +33,10 @@ export interface Route {
   readonly handler: Handler;
   /** Writes are protected by the idempotency-key header when one is sent. */
   readonly write: boolean;
-  readonly doc: RouteDoc;
 }
 
-export function route(method: string, pattern: string, handler: Handler, doc: RouteDoc = {}): Route {
-  return { method, pattern, segments: pattern.split("/").filter(Boolean), handler, write: method !== "GET", doc };
+export function route(method: string, pattern: string, handler: Handler): Route {
+  return { method, pattern, segments: pattern.split("/").filter(Boolean), handler, write: method !== "GET" };
 }
 
 /** Match "/v1/customers/:id" style patterns. Returns the captured params or null. */
@@ -89,11 +64,18 @@ export async function readBody(req: IncomingMessage): Promise<string> {
   if (declared > MAX_BODY_BYTES) throw new ValidationError("request body is too large", { limit: MAX_BODY_BYTES });
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of req) {
-    const buf = chunk as Buffer;
-    size += buf.length;
-    if (size > MAX_BODY_BYTES) throw new ValidationError("request body is too large", { limit: MAX_BODY_BYTES });
-    chunks.push(buf);
+  try {
+    for await (const chunk of req) {
+      const buf = chunk as Buffer;
+      size += buf.length;
+      if (size > MAX_BODY_BYTES) throw new ValidationError("request body is too large", { limit: MAX_BODY_BYTES });
+      chunks.push(buf);
+    }
+  } catch (e) {
+    if (e instanceof ValidationError) throw e;
+    // The client went away before sending the whole body (fewer bytes than its Content-Length, a reset). That is the
+    // client's doing, not a bug here: answer (if anyone still listens) with a plain error and log nothing.
+    throw new ValidationError("the request body was cut short before the end");
   }
   return Buffer.concat(chunks).toString("utf8");
 }
@@ -138,11 +120,53 @@ export function send(res: ServerResponse, out: Res, requestId: string): void {
   res.end(payload);
 }
 
-/** Never leak internals: only errors Billkeeper threw on purpose are shown to the client. */
+/**
+ * Never leak internals: only errors Billkeeper threw on purpose are shown to the client. The body is the documented
+ * { "error": { "code", "message", "details"? } }. Before 0.2 these errors came back nested one level deeper
+ * ({ "error": { "error": { ... } } }); that copy is kept at error.error, unchanged, so clients that read it still work.
+ */
 export function errorResponse(e: unknown): Res {
   // toJSON() already has the documented shape {"error": {"code", "message", "details"?}} (D56).
-  if (isBillingError(e)) return { status: e.status, body: e.toJSON() };
+  if (isBillingError(e)) {
+    // A busy database is worth retrying shortly: say when.
+    return { status: e.status, body: e.toJSON(), ...(e.code === "busy" ? { headers: { "retry-after": "1" } } : {}) };
+  }
   return { status: 500, body: { error: { code: "internal_error", message: "something went wrong on our side" } } };
+}
+
+/**
+ * The first key that appears twice in one object of a JSON text, or null. JSON.parse silently keeps the last one, so
+ * {"quantity":1,"quantity":1000} would quietly mean 1000; the routes added in 0.2 refuse it. Call it only on text that
+ * JSON.parse accepted. Iterative, so deep nesting cannot overflow the stack.
+ */
+export function firstDuplicateKey(raw: string): string | null {
+  const stack: Array<Set<string> | null> = [];
+  let expectKey = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < raw.length && raw[j] !== '"') j += raw[j] === "\\" ? 2 : 1;
+      const top = stack[stack.length - 1];
+      if (expectKey && top) {
+        const key = JSON.parse(raw.slice(i, j + 1)) as string;
+        if (top.has(key)) return key;
+        top.add(key);
+        expectKey = false;
+      }
+      i = j;
+    } else if (ch === "{") {
+      stack.push(new Set());
+      expectKey = true;
+    } else if (ch === "[") {
+      stack.push(null);
+    } else if (ch === "}" || ch === "]") {
+      stack.pop();
+    } else if (ch === ",") {
+      expectKey = stack[stack.length - 1] instanceof Set;
+    }
+  }
+  return null;
 }
 
 export function ok(body: unknown, status = 200): Res {

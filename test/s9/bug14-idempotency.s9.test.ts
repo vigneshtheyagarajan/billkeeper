@@ -15,7 +15,7 @@ import { ControlledGateway, DelayedGateway, MINUTE, errorOf, expectBooksBalance,
 import { type Reply, startApi } from "../s8/http.s8.js";
 import { World } from "../s8/routes.s8.js";
 
-const IN_PROGRESS = "a request with this idempotency key is still in progress; retry it later";
+const IN_PROGRESS = "a request with this idempotency key is still being processed; retry in a moment";
 
 async function slowWorld() {
   const fake = new FakeGateway();
@@ -106,15 +106,15 @@ describe("the reservation", () => {
     expect([good.status, good.headers["idempotent-replay"]]).toEqual([201, undefined]);
   });
 
-  it("left behind by a process that died is taken over after 5 minutes, and refused before", async () => {
+  it("left behind by a process that died is taken over after 2 minutes, and refused before", async () => {
     const t = useBilling();
     const api = await startApi(t);
     // What a process that died in the middle of a request leaves: a pending reservation.
     const body = { email: "orphan@example.test", name: "Orphan" };
-    expect(t.store.reserveIdempotent("orphan-key-0001", hashRequest("POST", "/v1/customers", JSON.stringify(body)), t.now())).toBe(true);
+    expect(t.store.claimIdempotent("orphan-key-0001", hashRequest("POST", "/v1/customers", JSON.stringify(body)), t.now()).state).toBe("claimed");
     const early = await api.req("POST", "/v1/customers", { body, headers: { "idempotency-key": "orphan-key-0001" } });
     expect([early.status, errorOf(early.body).message]).toEqual([409, IN_PROGRESS]);
-    t.advance(5 * MINUTE);
+    t.advance(2 * MINUTE);
     const late = await api.req("POST", "/v1/customers", { body, headers: { "idempotency-key": "orphan-key-0001" } });
     expect(late.status).toBe(201);
     expect(t.store.getIdempotent("orphan-key-0001")?.status).toBe(201);

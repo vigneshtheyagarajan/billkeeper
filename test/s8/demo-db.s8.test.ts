@@ -99,11 +99,15 @@ function checkInvoice(snap: Snap, number: string): Invoice {
 }
 
 describe("every number the demo printed matches what it stored", () => {
-  it("printed 9 things and ended with OK", () => {
+  it("printed 12 things and ended with OK", () => {
     expect(printed.map((p) => p.text).filter((t) => !t.startsWith("\n==")).map((t) => t.trimStart().split("\n")[0])).toEqual([
       "Billkeeper", "Billkeeper", "subscription: unpaid", "aging: []", "credit note CN-2026-000001",
       "23 delivered to https://example.com/hooks; first events: subscription.coupon_applied, subscription.created, subscription.trial_ended, invoice.created, invoice.finalized, invoice.paid",
-      "MRR: {\"EUR\":7500}", "events recorded: 41", "OK",
+      "MRR: {\"EUR\":7500}", "events recorded: 41",
+      "scheduled update to 6 seats for 2026-06-06 (status pending)",
+      "preview of that renewal: Team x 6 (6 Jun 2026 to 6 Jul 2026), total 107.10 EUR",
+      "after the run: the change is applied; invoice INV-2026-000006: Team x 6 (6 Jun 2026 to 6 Jul 2026), total 107.10 EUR",
+      "OK",
     ]);
   });
 
@@ -166,6 +170,6 @@ describe("every number the demo printed matches what it stored", () => {
     const snap = find("events recorded:");
     expect(snap.events).toHaveLength(41);
     expect(snap.events.at(-1)?.seq).toBe(41);
-    expect(store.lastEventSeq()).toBe(41);
+    expect(store.lastEventSeq()).toBe(65); // the demo's scheduled-change part adds 24 more after this line was printed
   });
 });

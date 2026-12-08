@@ -31,7 +31,7 @@ npm run test -- --coverage                # V8 coverage of src/ (a text table; c
 
 ## Layout and conventions
 
-```
+```text
 test/
   setup.ts                     fast-check, the time-zone guard, the DNS stub, expect.hasAssertions() for every test
   harness.test.ts              tests of the helpers themselves
@@ -494,7 +494,7 @@ every number from the raw rows with their own pricing and rounding):
   400s naming the parameter; `%2B13:45` offsets are the same instant; reversed ranges (BUG-40, fixed: 400); 30 February (BUG-4);
   the defaults (31 days for revenue and CSV, everything for statements).
 - **integrity.ts** (`integrity.s7`): a full history (renewals, credit, card and balance refunds, void, write-off,
-  dunning, trial, pause, cancel with credit, a deleted customer) is clean; then each of the 16 checks fires on its own
+  dunning, trial, pause, cancel with credit, a deleted customer) is clean; then each of the 28 checks fires on its own
   minimal damage, on the right subject, with nothing else reported; warnings leave `ok` true; many damages at once
   are each reported once; the test reads the check names from the source, so a new check without a damage fails it.
   Checks that need the database's own constraints bypassed: `ledger-negative` (CHECK on `balance_after`; with the
@@ -529,7 +529,7 @@ every number from the raw rows with their own pricing and rounding):
 ### src/api, src/cli, the demo (slice 6, written in request 8 as `test/s8/*.s8.test.ts`)
 
 Helpers in `test/s8/`: `http.s8.ts` (a server on port 0; `req` sends any method, header or body, `raw` sends bytes
-as written; `fingerprint` digests every table), `routes.s8.ts` (the catalogue of all 64 routes with a fresh target per
+as written; `fingerprint` digests every table), `routes.s8.ts` (the catalogue of all 69 routes with a fresh target per
 call; a test proves it equals the live route table), `cli.s8.ts` (`main(argv)` in process with captured output, a
 child process for `serve` and crashes, and a deterministic world with sequential ids). Earlier: `test/api` (BUG-14,
 BUG-20, webhooks, secrets).
@@ -538,8 +538,8 @@ BUG-20, webhooks, secrets).
   Reads never read a body. Unknown fields are refused by every route that reads a body (BUG-48 fixed, D57).
 - **idempotency** (`idempotency.s8`, all 29 writes): a replay is byte-identical with `idempotent-replay: true` and
   changes no row; another body, even the same JSON spaced differently (D47), or another route with the very same
-  bytes is a 409 that changes nothing; 20 at once run once with 19 replays. With a gateway that takes 250 ms, the four
-  routes that wait on it now run once too (BUG-14 fixed; the others get 409 "still in progress" or a replay).
+  bytes is a 409 that changes nothing; 20 at once run once with 19 replays. With a gateway that takes 250 ms, the 4
+  endpoints that wait on it now run once too (BUG-14 fixed; the others get 409 "still in progress" or a replay).
 - **error shapes** (`error-shapes.s8`): for every route, its 401, 405, and where it can, 400, 404 and 409 (including
   the idempotency 409); 429 on every route; a 500. Since the BUG-20 fix every failure has the documented shape (D56;
   400, 401, 404 and 409 used to be nested). Voiding or writing off a closed invoice is a 409 (BUG-57, fixed).
@@ -861,10 +861,10 @@ S1 to S4 were noted while reading in slice 2b and settled in slice 4 with a prob
   invoice that has a payment stays a 400 ("refund it instead"): the request is wrong, not the state.
 - **D73**: Emails are keyed by lower case; one with a lone surrogate (only possible below the API) by its UTF-16 units
   in hex behind a NUL (BUG-16). Such a row written before the fix keeps its old key until saved again.
-- **D74**: The OpenAPI document reads each route's `doc` (`ROUTE_DOCS` in `routes.ts`): query parameters, success
-  status (201 only for creations), text content types, and whether a write needs, may take or ignores a body. Every
-  operation lists 400, 401, 404, 405, 409, 429 and 500 with an `Error` schema; `/healthz` and `/openapi.json` have
-  `security: []`. JSON success bodies are not described (BUG-51, deferred).
+- **D74**: The OpenAPI document is generated from the route table and the route specs (`src/api/spec.ts`, merged with
+  the scheduled-changes work): query parameters, success statuses (a usage record answers 201, or 200 for a retry),
+  text content types, request bodies and the schema of every JSON success body. Every operation lists 400, 401, 404,
+  409, 429, 500 and 503 with an `Error` schema; `/healthz` and `/openapi.json` are documented with `security: []`.
 - **D75**: `FakeGateway` answers an amount that is not a whole number above zero with `invalid_amount`, stored under its
   key and listed like any answer (BUG-17).
 - **D76**: `Db.tx` refuses an `async function` before running it; a callback that returns a thenable is rolled back and

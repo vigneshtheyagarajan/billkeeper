@@ -1,0 +1,13 @@
+MRR report on 2025-04-25T09:00:00.000Z: {"USD":17500} from 3 subscriptions
+  Annual     1 subscription(s)   10000
+  Team       2 subscription(s)    7500
+
+MRR forecast as of 2025-04-25T09:00:00.000Z, 4 months ahead (each row as of 00:00 UTC on the 1st)
+assumes: new charges are paid, invoices already failing keep failing, nothing new is scheduled (docs/mrr-forecast.md)
+
+USD: now 175.00 from 3 subscriptions
+month    opening     new  expansion  contraction    churn  closing  at risk  subs
+2025-05   175.00       0          0            0        0   175.00    15.00     3
+2025-06   175.00  +30.00     +40.00            0   -15.00   230.00     0.00     3
+2025-07   230.00       0          0            0  -100.00   130.00     0.00     2
+2025-08   130.00       0          0            0        0   130.00     0.00     2

@@ -14,7 +14,11 @@ export interface Snapshot {
   readonly counts: Record<string, number>;
 }
 
-const TABLES = ["customers", "plans", "coupons", "subscriptions", "invoices", "payments", "refunds", "credit_notes", "usage_records", "events", "webhooks", "deliveries"] as const;
+/** Every table except schema_migrations (the schema version is reported on its own). A test keeps this in step with the migrations. */
+export const TABLES = [
+  "customers", "plans", "coupons", "redemptions", "tax_rates", "subscriptions", "scheduled_changes", "invoices", "payments", "refunds",
+  "credit_notes", "balance_entries", "usage_records", "events", "webhooks", "deliveries", "settings", "sequences", "idempotency_keys",
+] as const;
 
 /** Row counts per table: a cheap way to compare a database before and after a restore. */
 export function snapshot(store: Store, now: number): Snapshot {

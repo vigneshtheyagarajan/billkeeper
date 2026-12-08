@@ -55,4 +55,9 @@ credit note CN-2026-000001
 MRR: {"EUR":7500}
 events recorded: 41
 
+== a scheduled change: a second team books 3 seats now and 6 from the next renewal
+scheduled update to 6 seats for 2026-06-06 (status pending)
+preview of that renewal: Team x 6 (6 Jun 2026 to 6 Jul 2026), total 107.10 EUR
+after the run: the change is applied; invoice INV-2026-000006: Team x 6 (6 Jun 2026 to 6 Jul 2026), total 107.10 EUR
+
 OK

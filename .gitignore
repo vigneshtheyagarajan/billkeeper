@@ -6,3 +6,5 @@ coverage
 *.db-shm
 .env
 .DS_Store
+# The databases written by the 0.1.0 code: test fixtures, kept in the repository.
+!test/slice9/fixtures/*.db

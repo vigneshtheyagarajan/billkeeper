@@ -23,6 +23,8 @@ export interface InvoiceLine {
   readonly planId: string | null;
   readonly periodStart: number | null;
   readonly periodEnd: number | null;
+  /** Present when the line exists because of a scheduled change (its proration, the period it started, its renewal). */
+  readonly scheduledChangeId?: string;
 }
 
 export interface Invoice {
@@ -76,6 +78,7 @@ export interface LineInput {
   readonly planId?: string | null;
   readonly periodStart?: number | null;
   readonly periodEnd?: number | null;
+  readonly scheduledChangeId?: string;
 }
 
 export interface BuildArgs {
@@ -134,6 +137,7 @@ export function buildInvoice(a: BuildArgs): Invoice {
     planId: l.planId ?? null,
     periodStart: l.periodStart ?? null,
     periodEnd: l.periodEnd ?? null,
+    ...(l.scheduledChangeId !== undefined ? { scheduledChangeId: l.scheduledChangeId } : {}),
   }));
 
   const raw = subtotal - discount.total + tax.exclusiveTotal;

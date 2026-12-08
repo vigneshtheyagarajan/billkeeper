@@ -147,26 +147,27 @@ export async function dispatchDue(ctx: Ctx, options: DispatchOptions = {}): Prom
 const LEASE_MS = 60_000;
 
 /**
- * Claims one endpoint's listed deliveries for this dispatcher (BUG-36): in one write transaction, re-read each and, if
- * it is still pending and due, move its next attempt past its lease, so no other dispatcher (in this process or another
- * one on the same file) sends it meanwhile. Deliveries another dispatcher claimed first are left out. The lease of the
- * n-th delivery covers the n sends up to it (each at most one timeout plus name resolution) plus a minute; if this process dies mid-way,
- * the unsent deliveries become due again when their leases run out. Claiming the whole queue at once keeps an
- * endpoint's deliveries in event order even with several dispatchers.
+ * Claims one endpoint's listed deliveries for this dispatcher (BUG-36): in one write transaction, each one that is still
+ * pending and due is taken (claimDelivery, compare-and-set) by moving its next attempt past its lease, so no other
+ * dispatcher (in this process or another one on the same file) sends it meanwhile. Deliveries another dispatcher
+ * claimed first are left out. The lease of the n-th delivery covers the n sends up to it (each at most one timeout plus
+ * name resolution) plus a minute; if this process dies mid-way, the unsent deliveries become due again when their
+ * leases run out. Claiming the whole queue at once keeps an endpoint's deliveries in event order even with several
+ * dispatchers.
  */
 function claim(ctx: Ctx, listed: readonly Delivery[], perSend: number): Delivery[] {
   return ctx.store.tx(() => {
     const now = ctx.clock.now();
     const claimed: Delivery[] = [];
-    for (const { id } of listed) {
-      const d = ctx.store.getDelivery(id);
-      if (!d || d.status !== "pending" || d.nextAttemptAt === null || d.nextAttemptAt > now) continue;
-      ctx.store.putDelivery({ ...d, nextAttemptAt: now + (claimed.length + 1) * perSend + LEASE_MS });
-      claimed.push(d);
+    for (const d of listed) {
+      if (ctx.store.claimDelivery(d.id, d.nextAttemptAt, now + (claimed.length + 1) * perSend + LEASE_MS)) claimed.push(d);
     }
     return claimed;
   });
 }
+
+/** How long a claimed delivery is left alone before it counts as abandoned and may be sent again (a single send). */
+export const DELIVERY_LEASE_MS = 2 * 60_000;
 
 async function deliverOne(ctx: Ctx, d: Delivery, fetcher: Fetcher, options: DispatchOptions): Promise<"delivered" | "retry" | "dead"> {
   const hook = ctx.store.getWebhook(d.webhookId);

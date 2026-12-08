@@ -24,8 +24,8 @@ const changed = (t: TestBilling) => fingerprint(t, ["idempotency_keys"]);
 /** Since the BUG-49 fix a replayed webhook creation shows the secret masked (first 10 characters, then ***). */
 const masked = (text: string) => text.replace(/("secret":"whsec_[0-9a-f]{4})[0-9a-f]{44}"/, '$1***"');
 
-it("covers the 29 write routes, the only ones that read the header", () => {
-  expect(WRITES).toHaveLength(29);
+it("covers the 31 write routes, the only ones that read the header", () => {
+  expect(WRITES).toHaveLength(31);
 });
 
 for (const rc of WRITES) {
@@ -124,7 +124,7 @@ describe("BUG-14 fixed (slice 9): with a gateway that takes 250 ms, 20 requests 
     for (const a of answers) {
       if (a === ran[0]) continue;
       if (a.headers["idempotent-replay"] === "true") expect(a.text).toBe(ran[0]?.text);
-      else expect([a.status, errorOf(a.body).code, errorOf(a.body).message]).toEqual([409, "conflict", "a request with this idempotency key is still in progress; retry it later"]);
+      else expect([a.status, errorOf(a.body).code, errorOf(a.body).message]).toEqual([409, "conflict", "a request with this idempotency key is still being processed; retry in a moment"]);
     }
   };
 

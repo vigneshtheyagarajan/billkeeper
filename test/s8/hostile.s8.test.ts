@@ -53,7 +53,9 @@ describe("very large bodies", () => {
     const exact = json + " ".repeat(MAX_BODY_BYTES - json.length);
     expect((await api.req("POST", "/v1/customers", { body: exact })).status).toBe(201);
     const over = JSON.stringify({ email: "edge2@example.test", name: "Edge" });
-    expect((await api.req("POST", "/v1/customers", { body: over + " ".repeat(MAX_BODY_BYTES - over.length + 1) })).status).toBe(400);
+    // The server answers 400 and closes the connection without reading the rest, so the client may see the reset first.
+    const refused = await api.req("POST", "/v1/customers", { body: over + " ".repeat(MAX_BODY_BYTES - over.length + 1) }).then((r) => r.status, () => "connection closed");
+    expect([400, "connection closed"]).toContain(refused);
   });
 });
 
@@ -149,12 +151,12 @@ describe("very long and duplicate headers", () => {
     expect(statusOf(await get(API_KEY, "wrong-key-0123456789"))).toBe(200);
   });
 
-  it("D54: two Idempotency-Key headers are joined into one key, \"a, b\"", async () => {
+  it("D54: two Idempotency-Key headers are refused with a 400 and nothing is stored (not joined into one key)", async () => {
     const { t, api } = await server();
     const body = '{"email":"two-keys@example.test","name":"Two"}';
     const r = await api.raw(head(`Idempotency-Key: key-one-1234\r\nIdempotency-Key: key-two-1234\r\nContent-Length: ${body.length}\r\n`, body));
-    expect(statusOf(r)).toBe(201);
-    expect(t.store.db.all("SELECT key FROM idempotency_keys").map((x) => x["key"])).toEqual(["key-one-1234, key-two-1234"]);
+    expect(statusOf(r)).toBe(400);
+    expect(t.store.db.all("SELECT key FROM idempotency_keys")).toEqual([]);
   });
 
   it("refuses two different Content-Length headers, and Content-Length with Transfer-Encoding, at the HTTP level", async () => {

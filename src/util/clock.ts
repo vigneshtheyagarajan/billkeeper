@@ -3,6 +3,7 @@ export interface Clock {
   now(): number;
 }
 
+/** The real clock (`Date.now()`). */
 export class SystemClock implements Clock {
   now(): number {
     return Date.now();
@@ -20,6 +21,7 @@ function parseClockTime(text: string): number {
   return Date.parse(m[1] !== undefined && m[4] === undefined ? `${text}Z` : text);
 }
 
+/** A clock you set and move by hand, for tests, demos and replays. Starts at the given time (milliseconds, or an ISO-8601 text). */
 export class ManualClock implements Clock {
   private t: number;
 

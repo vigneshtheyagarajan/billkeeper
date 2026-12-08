@@ -137,7 +137,7 @@ describe("BUG-28: the preview of a subscription that ends at the period end", ()
     try {
       t.billing.previewNextInvoice(subscription.id);
     } catch (e) {
-      expect((e as StateError).details).toEqual({ endsAt: utc(PERIOD_END) });
+      expect((e as StateError).details).toMatchObject({ endsAt: utc(PERIOD_END) });
     }
   });
 

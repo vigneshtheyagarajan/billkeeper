@@ -47,7 +47,7 @@ it("the catalogue has every route of the live route table exactly once, and noth
   const live = buildRoutes(t.billing, { apiKey: API_KEY }).map(routeKey);
   expect(new Set(live).size).toBe(live.length);
   expect(ROUTES.map(routeKey).sort()).toEqual([...live].sort());
-  expect(live).toHaveLength(64);
+  expect(live).toHaveLength(69);
 });
 
 for (const rc of ROUTES) {
@@ -117,8 +117,10 @@ describe("unknown fields on write routes (BUG-48)", () => {
     expect([a.status, b.status]).toEqual([400, 400]);
     expect(errorOf(a.body).message).toBe("nmae cannot be changed on a customer");
     expect(errorOf(b.body).message).toMatch(/^nmae cannot be changed on a plan/);
-    expect(ROUTES.filter((r) => r.unknownField === "refused").map(routeKey)).toEqual(ROUTES.filter((r) => r.body === "required" || r.body === "optional").map(routeKey));
-    expect(ROUTES.filter((r) => r.unknownField === "refused")).toHaveLength(20);
+    // ...and the two GET routes that came with scheduled changes refuse an unknown query parameter the same way.
+    const strictGets = ["GET /v1/subscriptions/:id/scheduled-changes", "GET /v1/reports/mrr-forecast"];
+    expect(ROUTES.filter((r) => r.unknownField === "refused").map(routeKey).sort()).toEqual([...ROUTES.filter((r) => r.body === "required" || r.body === "optional").map(routeKey), ...strictGets].sort());
+    expect(ROUTES.filter((r) => r.unknownField === "refused")).toHaveLength(24);
   });
 
   it("BUG-48 fixed: a misspelt field is refused with its name (before the fix, `amout` refunded all 10.00 and `quantiy` gave 1 seat)", async () => {

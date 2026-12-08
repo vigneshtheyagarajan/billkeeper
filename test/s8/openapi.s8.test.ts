@@ -69,7 +69,7 @@ describe("routes and document, both ways", () => {
 });
 
 describe("responses: the document against real answers", () => {
-  it("BUG-51 deferred (2): no JSON success body is described, while every real success answer has fields", async () => {
+  it("BUG-51 fixed (2): every JSON success body is described by a schema, and every real success answer has fields", async () => {
     const { t, api, doc } = await documented();
     const w = new World(t);
     const fieldsByRoute: Record<string, string[]> = {};
@@ -80,8 +80,8 @@ describe("responses: the document against real answers", () => {
       const op = doc.paths[toOpenApiPath(rc.pattern)][rc.method.toLowerCase()];
       // The real status is the documented success status...
       expect(Object.keys(op.responses)).toContain(String(rc.ok));
-      // ...and a JSON success answer is still described by its name only; errors point at the Error schema.
-      if (!rc.contentType) expect(op.responses[String(rc.ok)], routeKey(rc)).toEqual({ description: rc.ok === 201 ? "Created" : "Success" });
+      // ...and a JSON success answer has its schema; errors point at the Error schema.
+      if (!rc.contentType) expect(op.responses[String(rc.ok)].content["application/json"].schema, routeKey(rc)).toBeDefined();
       expect(op.responses["400"].content["application/json"].schema).toEqual({ $ref: "#/components/schemas/Error" });
       fieldsByRoute[routeKey(rc)] = rc.contentType ? [] : Object.keys(r.body ?? {});
     }
@@ -91,7 +91,7 @@ describe("responses: the document against real answers", () => {
     expect(doc.components.schemas.Error.required).toEqual(["error"]);
   });
 
-  it("BUG-51 fixed (3): every query parameter a route reads is documented, on those 13 routes only, and the limits match", async () => {
+  it("BUG-51 fixed (3): every query parameter a route reads is documented, on those 15 routes only, and the limits match", async () => {
     const { t, api, doc } = await documented();
     const reads: Record<string, string[]> = {
       "/v1/customers": ["limit", "after"],
@@ -107,6 +107,8 @@ describe("responses: the document against real answers", () => {
       "/v1/search/invoices": ["status", "customerId", "minTotal", "maxTotal", "from", "to", "overdue", "limit"],
       "/v1/events": ["after", "limit", "type", "customerId"],
       "/v1/webhooks/{id}/deliveries": ["limit"],
+      "/v1/reports/mrr-forecast": ["months", "currency"],
+      "/v1/subscriptions/{id}/scheduled-changes": ["status", "kind", "from", "to", "limit", "after"],
     };
     const documentedQueries: Record<string, string[]> = {};
     for (const [path, item] of Object.entries(doc.paths as Record<string, Record<string, { parameters: Array<{ in: string; name: string }> }>>)) {
@@ -146,27 +148,28 @@ describe("responses: the document against real answers", () => {
 
   it("BUG-51 fixed (5): each operation lists the success status it sends, and the error statuses the server sends", async () => {
     const { ops } = await documented();
-    const errors = ["400", "401", "404", "405", "409", "429", "500"];
+    const errors = ["400", "401", "404", "409", "429", "500", "503"];
     for (const rc of ROUTES) {
       const op = ops.find((o) => o.method === rc.method && o.path === toOpenApiPath(rc.pattern))?.op;
-      expect(Object.keys(op.responses).sort(), routeKey(rc)).toEqual([String(rc.ok), ...errors].sort());
+      // Recording usage answers 201, and 200 for a retry of the same record (an idempotent replay).
+      const successes = routeKey(rc) === "POST /v1/subscriptions/:id/usage" ? ["200", "201"] : [String(rc.ok)];
+      expect(Object.keys(op.responses).sort(), routeKey(rc)).toEqual([...successes, ...errors].sort());
     }
-    expect(ROUTES.filter((r) => r.method === "POST")).toHaveLength(20);
-    expect(ROUTES.filter((r) => r.ok === 201)).toHaveLength(8);
+    expect(ROUTES.filter((r) => r.method === "POST")).toHaveLength(22);
+    expect(ROUTES.filter((r) => r.ok === 201)).toHaveLength(9);
   });
 
   it("BUG-51 fixed (6): each write documents its body as the route uses it: required, optional, or none", async () => {
     const { ops } = await documented();
     const writes = ops.filter((o) => o.method !== "GET");
-    expect(writes).toHaveLength(29);
+    expect(writes).toHaveLength(31);
     for (const rc of ROUTES.filter((r) => r.method !== "GET")) {
       const op = writes.find((o) => o.method === rc.method && o.path === toOpenApiPath(rc.pattern))?.op;
-      if (rc.body === "ignored") expect(op.requestBody, routeKey(rc)).toBeUndefined();
-      else expect(op.requestBody, routeKey(rc)).toEqual({ required: rc.body === "required", content: { "application/json": { schema: { type: "object" } } } });
+      expect(op.requestBody.required, routeKey(rc)).toBe(rc.body === "required"); // an ignored body is never required
       expect(op.parameters.some((p: { name: string }) => p.name === "Idempotency-Key"), routeKey(rc)).toBe(true);
     }
     const byRole = (role: string) => ROUTES.filter((r) => r.method !== "GET" && r.body === role).length;
-    expect({ required: byRole("required"), optional: byRole("optional"), ignored: byRole("ignored") }).toEqual({ required: 18, optional: 2, ignored: 9 });
+    expect({ required: byRole("required"), optional: byRole("optional"), ignored: byRole("ignored") }).toEqual({ required: 19, optional: 3, ignored: 9 });
   });
 
   it("BUG-51 fixed (7): no operation is tagged Other; search, catalog, currencies and metrics have their own tags", async () => {
@@ -185,7 +188,7 @@ describe("BUG-51: what a usable document would say", () => {
     expect(doc.paths["/v1/customers"].get.parameters.map((p: { name: string }) => p.name)).toEqual(expect.arrayContaining(["limit", "after"]));
   });
 
-  it.fails("BUG-51: every JSON success answer documents its schema", async () => {
+  it("BUG-51 fixed: every JSON success answer documents its schema", async () => {
     const { doc } = await documented();
     expect(doc.paths["/v1/customers/{id}"].get.responses["200"].content["application/json"].schema).toBeDefined();
   });

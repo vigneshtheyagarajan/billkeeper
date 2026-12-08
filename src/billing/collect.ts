@@ -7,6 +7,7 @@ import { type CreditNote, type Payment, type Refund, type RefundInput, applyRefu
 import { cancelNow, markPaid, markPastDue, markUnpaid, pause } from "../core/subscription.js";
 import type { ChargeResult } from "../gateway/gateway.js";
 import { type Ctx, emit } from "./context.js";
+import { cancelPendingChanges } from "./scheduled.js";
 
 export type Outcome = "paid" | "retry_scheduled" | "gave_up" | "skipped" | "error";
 
@@ -22,9 +23,15 @@ export interface CollectResult {
  * `<invoice>:<attempt>`, so if the process dies between the charge and the recording, the retry gets the same
  * result from the gateway instead of charging twice.
  */
-export async function collect(ctx: Ctx, invoiceId: string): Promise<CollectResult> {
+export async function collect(ctx: Ctx, invoiceId: string, seen?: { readonly attemptCount: number }): Promise<CollectResult> {
   const inv = ctx.store.requireInvoice(invoiceId);
   if (inv.status !== "open") return { outcome: "skipped", invoice: inv, message: `the invoice is ${inv.status}` };
+  // The billing run picked this invoice from a list read a moment ago. If another collector (a second engine, a
+  // "pay now") has charged it since, its next attempt is not due: charging again now would run the dunning schedule
+  // early (a retry right after the failure instead of days later). Only an explicit "pay now" skips the schedule.
+  if (seen !== undefined && inv.attemptCount !== seen.attemptCount) {
+    return { outcome: "skipped", invoice: inv, message: "another collector charged this invoice meanwhile" };
+  }
   const remaining = amountRemaining(inv);
   if (remaining <= 0) return { outcome: "skipped", invoice: inv, message: "nothing is owed" };
   const attempt = inv.attemptCount + 1;
@@ -49,11 +56,10 @@ function record(ctx: Ctx, invoiceId: string, attempt: number, amount: number, an
   const result: ChargeResult = answer.ok ? answer : { ...answer, message: redactCardData(answer.message) };
   const now = ctx.clock.now();
   const inv = ctx.store.requireInvoice(invoiceId);
-  // Two runners (two processes, or the loop and a cron run) can charge the same attempt at once. They use the same
-  // idempotency key, so the gateway answers both with the same charge; only the first to get here records it.
-  if (ctx.store.listPaymentsForInvoice(inv.id).some((p) => p.attempt === attempt && p.gatewayRef === result.ref)) {
-    return { outcome: "skipped", invoice: inv, message: "this charge was already recorded by another runner" };
-  }
+  // Two collectors (two engines, or a run and a "pay now") can send the same attempt at once. They share the
+  // idempotency key, so the gateway made one charge and answered both with it. Record it once: a second record would
+  // add a duplicate payment and, as the invoice has moved on, credit the customer with money that was never taken.
+  if (isRecorded(ctx, inv.id, attempt, result.ref)) return { outcome: "skipped", invoice: inv, message: "this charge was already recorded" };
   const payment: Payment = {
     id: idFor("payment"),
     invoiceId: inv.id,
@@ -107,6 +113,11 @@ function record(ctx: Ctx, invoiceId: string, attempt: number, amount: number, an
   return { outcome: "gave_up", invoice: failed, message: decision.reason };
 }
 
+/** A gateway charge is identified by its invoice and attempt (its idempotency key) and the gateway's reference. */
+function isRecorded(ctx: Ctx, invoiceId: string, attempt: number, ref: string): boolean {
+  return ctx.store.listPaymentsForInvoice(invoiceId).some((p) => p.attempt === attempt && p.gatewayRef === ref);
+}
+
 function flagPastDue(ctx: Ctx, inv: Invoice): void {
   if (!inv.subscriptionId) return;
   const sub = ctx.store.getSubscription(inv.subscriptionId);
@@ -134,17 +145,24 @@ function applyFinalAction(ctx: Ctx, inv: Invoice, action: "cancel" | "mark_unpai
   if (action === "cancel") {
     ctx.store.updateSubscription(sub, cancelNow(sub, now, "payment failed"));
     emit(ctx, "subscription.canceled", sub.id, sub.customerId, { reason: "payment failed" });
+    cancelPendingChanges(ctx, sub, "the subscription was canceled after failed payments");
   } else if (sub.status === "paused") {
     // Already paused (by the customer, while dunning ran): it stays paused; "pause" and "mark_unpaid" have nothing to
     // add, and a paused subscription cannot become unpaid (BUG-23).
     return;
   } else if (action === "pause") {
-    ctx.store.updateSubscription(sub, pause(sub, now, null));
-    emit(ctx, "subscription.paused", sub.id, sub.customerId, { reason: "payment failed" });
+    // Already unpaid: it stays as it is ("unpaid -> paused" is not a transition, and writing an unchanged
+    // subscription is refused).
+    if (sub.status !== "unpaid") {
+      ctx.store.updateSubscription(sub, pause(sub, now, null));
+      emit(ctx, "subscription.paused", sub.id, sub.customerId, { reason: "payment failed" });
+    }
   } else {
     ctx.store.updateSubscription(sub, markUnpaid(sub));
     emit(ctx, "subscription.unpaid", sub.id, sub.customerId, { invoiceId: inv.id });
   }
+  // A paused subscription stays paused when dunning gives up on one of its older invoices: it gets no service either
+  // way, "paused -> unpaid" is not a transition, and the invoice is uncollectible like any other.
 }
 
 /** Collect every open invoice that is waiting for a first charge or whose retry time has come. */
@@ -156,9 +174,10 @@ export async function collectDue(ctx: Ctx, limit = 200): Promise<CollectResult[]
     if (seen.has(inv.id)) continue;
     seen.add(inv.id);
     try {
-      results.push(await collect(ctx, inv.id));
+      results.push(await collect(ctx, inv.id, { attemptCount: inv.attemptCount }));
     } catch (e) {
-      // One invoice that cannot be collected must not stop the others, nor the billing run (BUG-23).
+      // Recording this result failed and was rolled back; the next run repeats the same attempt with the same key,
+      // so no money is lost. One invoice must not stop every other customer from being charged (BUG-23).
       results.push({ outcome: "error", invoice: inv, message: redactCardData(e instanceof Error ? e.message : String(e)) });
     }
   }

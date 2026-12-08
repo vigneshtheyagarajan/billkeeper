@@ -25,6 +25,7 @@ export const ID_PREFIXES = {
   webhook: "whk",
   delivery: "dlv",
   creditNote: "cn",
+  scheduledChange: "sch",
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

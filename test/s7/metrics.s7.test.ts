@@ -52,8 +52,8 @@ describe("the exposition format", () => {
     // D45: a labelled family with nothing to report prints one unlabelled 0 sample.
     expect(text).toContain("\nbillkeeper_subscriptions 0\n");
     expect(text).toContain("\nbillkeeper_mrr_minor_units 0\n");
-    expect(read(t)).toEqual({ subscriptions: {}, mrr: {}, dueSubscriptions: 0, awaitingCharge: 0, dueForRetry: 0, deliveriesDue: 0, events: 0, schemaVersion: 3 });
-    expect(text.endsWith("billkeeper_schema_version 3\n")).toBe(true);
+    expect(read(t)).toEqual({ subscriptions: {}, mrr: {}, dueSubscriptions: 0, awaitingCharge: 0, dueForRetry: 0, deliveriesDue: 0, events: 0, schemaVersion: 4 });
+    expect(text.endsWith("billkeeper_schema_version 4\n")).toBe(true);
   });
 
   it("escapes backslash, double quote and newline in label values, and nothing else", () => {

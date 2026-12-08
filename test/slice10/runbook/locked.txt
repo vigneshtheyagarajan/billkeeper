@@ -1,0 +1,23 @@
+$ api POST /v1/customers '{"email": "new@example.com", "name": "New"}'
+{"error":{"code":"busy","message":"the database is busy; nothing was written, retry in a moment","details":{"retryable":true},"error":{"code":"busy","message":"the database is busy; nothing was written, retry in a moment","details":{"retryable":true}}}}
+(exit 0)
+$ curl -s -o /dev/null -D - -X POST localhost:18092/v1/customers -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"email": "new@example.com", "name": "New"}' | grep -iE '^(HTTP|retry-after)'
+HTTP/1.1 503 Service Unavailable
+retry-after: 1
+(exit 0)
+$ BILLKEEPER_BUSY_TIMEOUT_MS=500 billkeeper schedule sub_pw5602b8dfn6214h --at +1d --quantity 5
+error: busy: the database is busy; nothing was written, retry in a moment
+(exit 5)
+$ for p in /proc/[0-9]*; do ls -l $p/fd 2>/dev/null | grep -q 'locked.db$' && ps -o pid=,args= -p ${p#/proc/}; done; true
+ 1001 node /workspace/billkeeper/dist/cli/index.js serve
+ 1009 node -e const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync("locked.db");d.exec("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE");console.log("holding");setTimeout(()=>{d.exec("ROLLBACK");process.exit(0)},20000)
+(exit 0)
+$ kill 1009
+(exit 0)
+$ api POST /v1/customers '{"email": "new@example.com", "name": "New"}'
+{"id":"cus_5262367fxdhjmdzg","email":"new@example.com","name":"New","country":null,"region":null,"taxId":null,"business":false,"metadata":{},"currency":null,"balance":0,"createdAt":1796577664166,"deletedAt":null}
+(exit 0)
+$ billkeeper verify
+checked 2 customers, 2 invoices, 1 subscriptions, 4 payments
+OK
+(exit 0)

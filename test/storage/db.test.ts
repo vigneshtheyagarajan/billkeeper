@@ -27,7 +27,7 @@ describe("opening", () => {
   it("applies every migration and turns on foreign keys, in memory and on disk", () => {
     const dir = useTempDir();
     for (const db of [openDb(), openDb(join(dir, "a.db"))]) {
-      expect(db.schemaVersion()).toBe(3);
+      expect(db.schemaVersion()).toBe(4);
       expect(db.get("PRAGMA foreign_keys")?.["foreign_keys"]).toBe(1);
       expect(db.inTransaction).toBe(false);
     }
@@ -177,7 +177,7 @@ describe("transactions", () => {
     a.exec("BEGIN IMMEDIATE");
     a.run("INSERT INTO t VALUES (1)");
     const started = Date.now();
-    expect(() => b.tx(() => b.run("INSERT INTO t VALUES (2)"))).toThrow(/database is locked/);
+    expect(() => b.tx(() => b.run("INSERT INTO t VALUES (2)"))).toThrow(/database is busy/);
     expect(Date.now() - started).toBeGreaterThanOrEqual(4500); // busy_timeout is 5000 ms
     expect(b.inTransaction).toBe(false);
     expect(xs(b)).toEqual([]); // the other handle reads only committed data

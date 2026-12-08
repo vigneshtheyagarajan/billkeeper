@@ -226,9 +226,9 @@ describe("snapshot", () => {
     const t = open(join(dir, "live.db"));
     await history(t);
     const snap = snapshot(t.store, 1234);
-    expect(snap.version).toBe(3);
+    expect(snap.version).toBe(4);
     expect(snap.takenAt).toBe(1234);
-    expect(Object.keys(snap.counts).sort()).toEqual(["coupons", "credit_notes", "customers", "deliveries", "events", "invoices", "payments", "plans", "refunds", "subscriptions", "usage_records", "webhooks"]);
+    expect(Object.keys(snap.counts).sort()).toEqual(["balance_entries", "coupons", "credit_notes", "customers", "deliveries", "events", "idempotency_keys", "invoices", "payments", "plans", "redemptions", "refunds", "scheduled_changes", "sequences", "settings", "subscriptions", "tax_rates", "usage_records", "webhooks"]);
     expect(snap.counts).toMatchObject({ customers: 2, plans: 1, coupons: 1, webhooks: 1, refunds: 2, credit_notes: 2, usage_records: 1 });
     expect(snap.counts["events"]).toBe(t.store.lastEventSeq());
     // The "*" webhook got one delivery per event, except tax_rate.created, which happened before it existed.

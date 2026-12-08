@@ -31,7 +31,7 @@ describe("useBilling", () => {
   it("gives a working engine on a manual clock, an in-memory database and a fake gateway", async () => {
     const t = useBilling();
     expect(t.now()).toBe(utc(DEFAULT_START));
-    expect(t.store.db.schemaVersion()).toBe(3);
+    expect(t.store.db.schemaVersion()).toBe(4);
 
     const { subscription, invoice, customer, plan } = await t.subscribe();
     expect(plan.pricing).toEqual({ model: "flat", amount: 1000 });

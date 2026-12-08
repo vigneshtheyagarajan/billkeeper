@@ -1,0 +1,56 @@
+Plans: Team 15.00 USD per seat a month, Business 25.00 USD per seat a month. Today: 2025-04-01 09:00 UTC.
+
+1. Anna: an upgrade in the middle of the period
+  invoice of 2025-04-01 09:00: total 60.00 USD
+    Team x 4 (1 Apr 2025 to 1 May 2025)                             60.00 USD
+  scheduled: Business from 2025-04-16 09:00 (mid-period: prorated)
+
+2. Ben: a downgrade at the period end
+  invoice of 2025-04-01 09:00: total 125.00 USD
+    Business x 5 (1 Apr 2025 to 1 May 2025)                        125.00 USD
+  scheduled: Team with 3 seats from 2025-05-01 09:00 (on the renewal: nothing prorated)
+
+3. Cleo: cancel at the period end
+  invoice of 2025-04-01 09:00: total 30.00 USD
+    Team x 2 (1 Apr 2025 to 1 May 2025)                             30.00 USD
+  scheduled: cancel at 2025-05-01 09:00
+
+4. Dev: a scheduled change replaced by an immediate one
+  invoice of 2025-04-01 09:00: total 30.00 USD
+    Team x 2 (1 Apr 2025 to 1 May 2025)                             30.00 USD
+  scheduled: 6 seats from 2025-05-01 09:00
+
+The preview of each next invoice, before anything runs:
+  Anna: 2025-05-01 09:00, total 100.00 USD (Business x 4 (1 May 2025 to 1 Jun 2025): 100.00 USD)
+  Ben: 2025-05-01 09:00, total 45.00 USD (Team x 3 (1 May 2025 to 1 Jun 2025): 45.00 USD)
+  Dev: 2025-05-01 09:00, total 90.00 USD (Team x 6 (1 May 2025 to 1 Jun 2025): 90.00 USD)
+
+2025-04-10 09:00: Dev changes his mind and goes to 3 seats now
+  invoice of 2025-04-10 09:00: total 10.50 USD
+    Unused time on Team after 10 Apr 2025                          -21.00 USD
+    Remaining time on Team (10 Apr 2025 to 1 May 2025)              31.50 USD
+  the scheduled change to 6 seats: canceled (superseded by an immediate change)
+
+2025-04-16 09:00: the billing run applies Anna's upgrade
+  Anna's change: applied
+  invoice of 2025-04-16 09:00: total 20.00 USD
+    Unused time on Team after 16 Apr 2025                          -30.00 USD
+    Remaining time on Business (16 Apr 2025 to 1 May 2025)          50.00 USD
+
+2025-05-01 09:00: the billing run at the renewal
+ Anna: active, 4 seats of Business
+  invoice of 2025-05-01 09:00: total 100.00 USD
+    Business x 4 (1 May 2025 to 1 Jun 2025)                        100.00 USD
+ Ben: active, 3 seats of Team
+  invoice of 2025-05-01 09:00: total 45.00 USD
+    Team x 3 (1 May 2025 to 1 Jun 2025)                             45.00 USD
+ Dev: active, 3 seats of Team
+  invoice of 2025-05-01 09:00: total 45.00 USD
+    Team x 3 (1 May 2025 to 1 Jun 2025)                             45.00 USD
+ Cleo: canceled at 2025-05-01 09:00, no new invoice (1 in total)
+
+What each customer paid in April and May:
+  Anna  60.00 USD + 20.00 USD + 100.00 USD = 180.00 USD
+  Ben   125.00 USD + 45.00 USD = 170.00 USD
+  Cleo  30.00 USD = 30.00 USD
+  Dev   30.00 USD + 10.50 USD + 45.00 USD = 85.50 USD

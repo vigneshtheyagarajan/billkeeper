@@ -139,6 +139,18 @@ export const ROUTES: RouteCase[] = [
   }),
   r("GET", "/v1/subscriptions/:id/upcoming-invoice", 200, "none", "n/a", async (w) => ({ path: `/v1/subscriptions/${(await w.active()).subscription.id}/upcoming-invoice` })),
   r("GET", "/v1/subscriptions/:id/invoices", 200, "none", "n/a", async (w) => ({ path: `/v1/subscriptions/${(await w.active()).subscription.id}/invoices` })),
+  r("GET", "/v1/subscriptions/:id/scheduled-changes", 200, "none", "refused", async (w) => ({ path: `/v1/subscriptions/${(await w.active()).subscription.id}/scheduled-changes` })),
+  r("GET", "/v1/subscriptions/:id/scheduled-changes/:changeId", 200, "none", "n/a", async (w) => {
+    const { subscription } = await w.active();
+    const change = w.t.billing.scheduleChange(subscription.id, { effectiveAt: w.t.now() + 10 * 24 * HOUR, quantity: 2 });
+    return { path: `/v1/subscriptions/${subscription.id}/scheduled-changes/${change.id}` };
+  }),
+  r("POST", "/v1/subscriptions/:id/scheduled-changes", 201, "required", "refused", async (w) => ({ path: `/v1/subscriptions/${(await w.active()).subscription.id}/scheduled-changes`, body: { effectiveAt: w.t.now() + 10 * 24 * HOUR, quantity: 2 } })),
+  r("POST", "/v1/subscriptions/:id/scheduled-changes/:changeId/cancel", 200, "optional", "refused", async (w) => {
+    const { subscription } = await w.active();
+    const change = w.t.billing.scheduleChange(subscription.id, { effectiveAt: w.t.now() + 10 * 24 * HOUR, quantity: 2 });
+    return { path: `/v1/subscriptions/${subscription.id}/scheduled-changes/${change.id}/cancel`, body: {} };
+  }),
   r("POST", "/v1/subscriptions/:id/usage", 201, "required", "refused", async (w) => ({ path: `/v1/subscriptions/${(await w.metered()).id}/usage`, body: { meter: "api_calls", quantity: 5, idempotencyKey: `u-${next()}` } })),
   // invoices and payments
   r("GET", "/v1/invoices", 200, "none", "n/a", () => ({ path: "/v1/invoices" })),
@@ -155,6 +167,7 @@ export const ROUTES: RouteCase[] = [
   r("POST", "/v1/run", 200, "ignored", "n/a", () => ({ path: "/v1/run" })),
   r("GET", "/v1/reports/overview", 200, "none", "n/a", () => ({ path: "/v1/reports/overview" })),
   r("GET", "/v1/reports/mrr", 200, "none", "n/a", () => ({ path: "/v1/reports/mrr" })),
+  r("GET", "/v1/reports/mrr-forecast", 200, "none", "refused", () => ({ path: "/v1/reports/mrr-forecast" })),
   r("GET", "/v1/reports/aging", 200, "none", "n/a", () => ({ path: "/v1/reports/aging" })),
   r("GET", "/v1/reports/revenue", 200, "none", "n/a", () => ({ path: "/v1/reports/revenue" })),
   r("GET", "/v1/catalog", 200, "none", "n/a", () => ({ path: "/v1/catalog" })),

@@ -12,7 +12,7 @@ describe("ids", () => {
   it("uses one distinct prefix per kind", () => {
     expect(ID_PREFIXES).toEqual({
       customer: "cus", plan: "plan", subscription: "sub", invoice: "inv", line: "li", coupon: "cpn", payment: "pay",
-      refund: "re", usage: "use", taxRate: "tax", event: "evt", webhook: "whk", delivery: "dlv", creditNote: "cn",
+      refund: "re", usage: "use", taxRate: "tax", event: "evt", webhook: "whk", delivery: "dlv", creditNote: "cn", scheduledChange: "sch",
     });
     expect(new Set(Object.values(ID_PREFIXES)).size).toBe(KINDS.length);
   });

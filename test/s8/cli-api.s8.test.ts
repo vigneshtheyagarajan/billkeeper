@@ -138,6 +138,6 @@ describe("each CLI output carries the same data as its API route", () => {
   it("migrate and the schema version in /metrics", async () => {
     const { text, apiText } = await both(["migrate"], "/metrics");
     const version = /^billkeeper_schema_version (\d+)$/m.exec(apiText)?.[1];
-    expect(text).toBe(`schema version ${version}\n`);
+    expect(text).toBe(`schema version ${version}: already up to date, nothing to do\n`);
   });
 });

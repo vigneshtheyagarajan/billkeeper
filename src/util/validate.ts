@@ -122,6 +122,26 @@ export function parseTimestamp(v: unknown, what: string): number {
   throw new ValidationError(`${what} must be a time`);
 }
 
+const DIM = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Like parseTimestamp, but a date that does not exist is refused instead of rolled over: "2025-02-30" is an error, not
+ * 2 March (which is what Date.parse does). Used by the routes added in 0.2; the older routes keep parseTimestamp so
+ * their answers do not change.
+ */
+export function parseStrictTimestamp(v: unknown, what: string): number {
+  if (typeof v === "string") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(v);
+    if (!m) throw new ValidationError(`${what} must be an ISO-8601 time with a zone, such as 2026-03-01T00:00:00Z`);
+    const [y, mo, d, h, mi, sec] = [1, 2, 3, 4, 5, 6].map((i) => Number(m[i] ?? 0)) as [number, number, number, number, number, number];
+    const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    const days = mo === 2 && leap ? 29 : (DIM[mo - 1] ?? 0);
+    if (mo < 1 || mo > 12 || d < 1 || d > days || h > 23 || mi > 59 || sec > 59) throw new ValidationError(`${what} is not a real date or time: ${v}`);
+    if (m[8] !== "Z" && (Number(m[11]) > 59 || Number(m[10]) * 60 + Number(m[11]) > 14 * 60)) throw new ValidationError(`${what} has an offset that does not exist: ${v}`);
+  }
+  return parseTimestamp(v, what);
+}
+
 /** Free-form key/value labels: at most 20 string keys, 50 chars each, string values up to 500 chars. */
 export function optMetadata(o: Obj, key = "metadata"): Record<string, string> {
   const v = optObject(o, key);
@@ -131,6 +151,8 @@ export function optMetadata(o: Obj, key = "metadata"): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, val] of entries) {
     if (k.length === 0 || k.length > 50) throw new ValidationError(`${key} keys must be 1 to 50 characters`);
+    // Assigning "__proto__" on a plain object does not store it: it used to vanish without a word. Refuse it.
+    if (k === "__proto__") throw new ValidationError(`${key} keys cannot be __proto__`);
     if (typeof val !== "string" || val.length > 500) throw new ValidationError(`${key}.${k} must be a string of at most 500 characters`);
     out[k] = val;
   }
