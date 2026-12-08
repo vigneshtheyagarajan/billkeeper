@@ -5,51 +5,46 @@ import { idFor } from "../util/ids.js";
 import { applyPatch, parseCustomerInput, parseCustomerPatch, type Customer } from "../core/customer.js";
 import { type Coupon, checkRedeemable, newRedemption, normalizeCouponCode, parseCouponInput } from "../core/discounts.js";
 import { type DunningPolicy, parseDunningPolicy } from "../core/dunning.js";
-import type { Invoice } from "../core/invoice.js";
+import { type Invoice, type LineInput } from "../core/invoice.js";
+import { money } from "../core/money.js";
 import type { PaymentGateway } from "../gateway/gateway.js";
+import { chargeFor } from "../core/pricing.js";
 import { type Plan, parsePlanInput, parsePlanPatch } from "../core/plans.js";
-import type { ScheduledChange } from "../core/schedule.js";
+import { prorate } from "../core/proration.js";
+import { unusedCredit } from "../core/proration.js";
 import {
   type Subscription,
   cancelNow,
   changePlan,
+  dueAt,
+  endTrial,
   parseCancel,
   parseChangeSubscription,
   parseCreateSubscription,
   parsePause,
   pause,
+  renew,
+  resume,
   scheduleCancel,
   startSubscription,
   unscheduleCancel,
 } from "../core/subscription.js";
 import { type TaxConfig, type TaxRate, parseTaxRateInput } from "../core/tax.js";
 import { parseUsageInput, type UsageRecord } from "../core/usage.js";
-import { checkUsageCharge } from "../core/pricing.js";
 import { MINUTE } from "../util/clock.js";
 import { Store } from "../storage/store.js";
 import { type CollectResult, collect, collectDue, markInvoiceUncollectible, recordManualPayment, refund, voidOpenInvoice } from "./collect.js";
 import { type BillingOptions, type Ctx, DEFAULT_OPTIONS, emit } from "./context.js";
-import { billEarlyEnd, billPlanChange, issue, subscriptionLine } from "./invoicing.js";
-import {
-  cancelChangeInTx,
-  cancelPendingChanges,
-  detachMovedInTx,
-  scheduleChangeInTx,
-  supersedePendingChanges,
-} from "./scheduled.js";
+import { buildFor, issue, paidForPeriod, prorationLines, subscriptionLine, usageLine } from "./invoicing.js";
 import { parseRefundInput } from "../core/payments.js";
-import { previewNextInvoice } from "./preview.js";
-import { advanceOne, resumeInTx } from "./run.js";
 
 
-/** What `createSubscription` returns: the subscription, its first invoice (null when nothing is invoiced yet, as in a trial) and the result of charging it. */
 export interface CreatedSubscription {
   readonly subscription: Subscription;
   readonly invoice: Invoice | null;
   readonly collection: CollectResult | null;
 }
 
-/** What one billing run did: subscriptions advanced, invoices issued, charges attempted, and each subscription it could not process, with why. */
 export interface RunReport {
   readonly processed: number;
   readonly invoices: number;
@@ -258,10 +253,29 @@ export class Billing {
       this.store.updateSubscription(sub, next);
       if (newPlan.id !== oldPlan.id) emit(this.ctx, "subscription.plan_changed", id, sub.customerId, { from: oldPlan.id, to: newPlan.id });
       if (quantity !== sub.quantity) emit(this.ctx, "subscription.quantity_changed", id, sub.customerId, { from: sub.quantity, to: quantity });
-      supersedePendingChanges(this.ctx, next, { plan: newPlan.id !== oldPlan.id, quantity: quantity !== sub.quantity });
-      if (change.reanchored) detachMovedInTx(this.ctx, next, now);
-      const invoice = billPlanChange(this.ctx, { customer, before: sub, after: next, oldPlan, newPlan, at: now, behavior: input.prorationBehavior, reanchored: change.reanchored, basis: "list" });
-      if (invoice === null) return { subscription: next, invoice: null, immediate: false };
+      if (sub.status === "trialing" || input.prorationBehavior === "none") return { subscription: next, invoice: null, immediate: false };
+
+      let lines: LineInput[];
+      let periodStart: number | null = null;
+      let periodEnd: number | null = null;
+      if (change.reanchored) {
+        const credit = unusedCredit(money(paidForPeriod(this.ctx, sub), oldPlan.currency), sub.currentPeriodStart, sub.currentPeriodEnd, now).amount;
+        lines = [
+          ...prorationLines(newPlan, oldPlan, credit, 0, now, sub.currentPeriodEnd),
+          subscriptionLine(newPlan, quantity, next.currentPeriodStart, next.currentPeriodEnd),
+        ];
+        periodStart = next.currentPeriodStart;
+        periodEnd = next.currentPeriodEnd;
+        const ended = usageLine(this.ctx, sub, oldPlan, sub.currentPeriodStart, now);
+        if (ended) lines.push(ended);
+      } else {
+        const oldAmount = chargeFor(oldPlan.pricing, sub.quantity, oldPlan.currency).amount;
+        const newAmount = chargeFor(newPlan.pricing, quantity, newPlan.currency).amount;
+        const p = prorate({ oldAmount, newAmount, periodStart: sub.currentPeriodStart, periodEnd: sub.currentPeriodEnd, at: now, behavior: input.prorationBehavior });
+        lines = prorationLines(newPlan, oldPlan, p.credit.amount, p.charge.amount, now, sub.currentPeriodEnd);
+      }
+      if (lines.length === 0) return { subscription: next, invoice: null, immediate: false };
+      const invoice = issue(this.ctx, { customer, subscription: next, currency: newPlan.currency, lines, periodStart, periodEnd, applyCoupon: false });
       return { subscription: next, invoice, immediate: input.prorationBehavior === "always_invoice" || change.reanchored };
     });
     let invoice = done.invoice;
@@ -284,29 +298,21 @@ export class Billing {
         return { subscription: this.store.requireSubscription(id), invoice: null, credited: 0 };
       }
       const plan = this.store.requirePlan(sub.planId);
-      const { invoice, credited } = billEarlyEnd(this.ctx, sub, plan, now, input.creditUnused);
+      let invoice: Invoice | null = null;
+      let credited = 0;
+      if (sub.status === "active" || sub.status === "past_due") {
+        const usage = usageLine(this.ctx, sub, plan, sub.currentPeriodStart, now);
+        if (usage) invoice = issue(this.ctx, { customer: this.store.requireCustomer(sub.customerId), subscription: sub, currency: plan.currency, lines: [usage], periodStart: null, periodEnd: null, applyCoupon: false });
+        if (input.creditUnused) {
+          credited = unusedCredit(money(paidForPeriod(this.ctx, sub), plan.currency), sub.currentPeriodStart, sub.currentPeriodEnd, now).amount;
+          if (credited > 0) this.store.adjustBalance(sub.customerId, credited, "unused time after cancellation", sub.id, now);
+        }
+      }
       this.store.updateSubscription(sub, cancelNow(sub, now, input.reason));
       this.store.deleteRedemption(id);
       emit(this.ctx, "subscription.canceled", id, sub.customerId, { reason: input.reason, credited });
-      cancelPendingChanges(this.ctx, sub, "the subscription was canceled");
       return { subscription: this.store.requireSubscription(id), invoice, credited };
     });
-  }
-
-  // ------------------------------------------------------- scheduled changes
-  /** Schedule a future plan, quantity or coupon change, or a cancellation (docs/scheduled-changes.md). */
-  scheduleChange(subscriptionId: string, body: unknown): ScheduledChange {
-    return this.store.tx(() => scheduleChangeInTx(this.ctx, subscriptionId, body));
-  }
-
-  /** Withdraw a pending scheduled change. */
-  cancelScheduledChange(subscriptionId: string, changeId: string): ScheduledChange {
-    return this.store.tx(() => cancelChangeInTx(this.ctx, subscriptionId, changeId));
-  }
-
-  /** A subscription's scheduled changes in date order, settled ones included. */
-  listScheduledChanges(subscriptionId: string): ScheduledChange[] {
-    return this.store.listScheduledChanges(this.store.requireSubscription(subscriptionId).id);
   }
 
   undoCancel(id: string): Subscription {
@@ -333,9 +339,22 @@ export class Billing {
   }
 
   async resumeSubscription(id: string): Promise<{ subscription: Subscription; invoice: Invoice | null }> {
-    const made = this.store.tx(() => resumeInTx(this.ctx, id));
+    const made = this.store.tx(() => this.resumeInTx(id));
     if (made.invoice && made.invoice.status === "open") await collect(this.ctx, made.invoice.id);
     return { subscription: this.store.requireSubscription(id), invoice: made.invoice ? this.store.requireInvoice(made.invoice.id) : null };
+  }
+
+  private resumeInTx(id: string): { subscription: Subscription; invoice: Invoice | null } {
+    const sub = this.store.requireSubscription(id);
+    const plan = this.store.requirePlan(sub.planId);
+    const adv = resume(sub, plan, this.clock.now());
+    this.store.updateSubscription(sub, adv.subscription);
+    emit(this.ctx, "subscription.resumed", id, sub.customerId, {});
+    const p = adv.invoicePeriod;
+    const invoice = p
+      ? issue(this.ctx, { customer: this.store.requireCustomer(sub.customerId), subscription: adv.subscription, currency: plan.currency, lines: [subscriptionLine(plan, sub.quantity, p.start, p.end)], periodStart: p.start, periodEnd: p.end, applyCoupon: true })
+      : null;
+    return { subscription: adv.subscription, invoice };
   }
 
   // ------------------------------------------------------------------- usage
@@ -352,15 +371,10 @@ export class Billing {
       const ts = input.timestamp ?? now;
       if (ts > now + 5 * MINUTE) throw new ValidationError("timestamp is in the future");
       if (ts < sub.currentPeriodStart) throw new StateError("that usage belongs to a period that has already been invoiced", { periodStart: sub.currentPeriodStart });
-      // A subscription that ends at the period end bills nothing after it: refuse usage it could never bill (BUG-30).
-      if (sub.cancelAtPeriodEnd && ts >= sub.currentPeriodEnd) throw new StateError("the subscription ends before that time; usage after its end cannot be billed", { endsAt: sub.currentPeriodEnd });
       const existing = this.store.getUsageByKey(sub.id, input.idempotencyKey);
       if (existing) return { record: existing, duplicate: true };
       const record: UsageRecord = { id: idFor("usage"), subscriptionId: sub.id, meter: input.meter, quantity: input.quantity, timestamp: ts, idempotencyKey: input.idempotencyKey, createdAt: now };
       this.store.insertUsage(record);
-      // The period's usage must stay billable (checkUsageCharge); otherwise this record is refused (rolled back).
-      checkUsageCharge(plan.usage, input.quantity, plan.currency);
-      if (plan.usage.aggregation === "sum") checkUsageCharge(plan.usage, this.store.usageSumInWindow(sub.id, input.meter, sub.currentPeriodStart, sub.currentPeriodEnd), plan.currency);
       emit(this.ctx, "usage.recorded", record.id, sub.customerId, { subscriptionId: sub.id, meter: input.meter, quantity: input.quantity });
       return { record, duplicate: false };
     });
@@ -383,13 +397,13 @@ export class Billing {
       let progressed = false;
       for (const sub of due) {
         try {
-          const made = this.store.tx(() => advanceOne(this.ctx, sub.id));
+          const made = this.store.tx(() => this.advanceOne(sub.id));
           if (made.advanced) {
             processed += 1;
             progressed = true;
             touched.add(sub.id);
           }
-          invoices += made.invoices;
+          if (made.invoice) invoices += 1;
         } catch (e) {
           errors.push({ subscriptionId: sub.id, message: e instanceof Error ? e.message : String(e) });
           touched.add(sub.id);
@@ -401,13 +415,61 @@ export class Billing {
     return { processed, invoices, collected, errors };
   }
 
-  /**
-   * The next invoice the billing run will issue for this subscription: its renewal (or trial end, or resume), on the
-   * terms it will have then, scheduled changes included. Computed by running the real billing step at that moment in
-   * a transaction that is rolled back; nothing is stored. See src/billing/preview.ts.
-   */
+  /** Move one subscription forward by one step, inside the caller's transaction. */
+  private advanceOne(id: string): { advanced: boolean; invoice: Invoice | null } {
+    const sub = this.store.requireSubscription(id);
+    const now = this.clock.now();
+    const due = dueAt(sub, now);
+    if (due === null) return { advanced: false, invoice: null };
+    const plan = this.store.requirePlan(sub.planId);
+    const customer = this.store.requireCustomer(sub.customerId);
+    if (due === "resume") return { advanced: true, invoice: this.resumeInTx(id).invoice };
+
+    const adv = due === "trial_end" ? endTrial(sub, plan) : renew(sub, plan);
+    this.store.updateSubscription(sub, adv.subscription);
+    if (due === "trial_end") emit(this.ctx, "subscription.trial_ended", id, sub.customerId, {});
+    if (adv.subscription.status === "canceled") emit(this.ctx, "subscription.canceled", id, sub.customerId, { reason: "scheduled" });
+    else if (due === "renewal") emit(this.ctx, "subscription.renewed", id, sub.customerId, { periodStart: adv.invoicePeriod?.start });
+    if (adv.subscription.status === "canceled") this.store.deleteRedemption(id);
+
+    const lines: LineInput[] = [];
+    if (adv.endedPeriod && due !== "trial_end") {
+      const used = usageLine(this.ctx, sub, plan, adv.endedPeriod.start, adv.endedPeriod.end);
+      if (used) lines.push(used);
+    }
+    if (adv.invoicePeriod) lines.unshift(subscriptionLine(plan, sub.quantity, adv.invoicePeriod.start, adv.invoicePeriod.end));
+    if (lines.length === 0) return { advanced: true, invoice: null };
+    const invoice = issue(this.ctx, {
+      customer, subscription: adv.subscription, currency: plan.currency, lines,
+      periodStart: adv.invoicePeriod?.start ?? null, periodEnd: adv.invoicePeriod?.end ?? null, applyCoupon: true,
+    });
+    return { advanced: true, invoice };
+  }
+
+  /** What the next invoice would look like if it were issued now. Nothing is stored. */
   previewNextInvoice(subscriptionId: string): Invoice {
-    return previewNextInvoice(this.ctx, subscriptionId);
+    const sub = this.store.requireSubscription(subscriptionId);
+    if (sub.status === "canceled") throw new StateError("a canceled subscription has no next invoice", { id: sub.id });
+    const plan = this.store.requirePlan(sub.planId);
+    const customer = this.store.requireCustomer(sub.customerId);
+    const lines: LineInput[] = [];
+    let start = sub.currentPeriodEnd;
+    let end = sub.currentPeriodEnd;
+    if (sub.status === "trialing") {
+      const next = renew({ ...sub, status: "active" }, plan);
+      start = next.invoicePeriod?.start ?? sub.currentPeriodEnd;
+      end = next.invoicePeriod?.end ?? start;
+    } else {
+      const adv = renew(sub.status === "paused" ? { ...sub, status: "active" } : sub, plan);
+      if (adv.invoicePeriod) {
+        start = adv.invoicePeriod.start;
+        end = adv.invoicePeriod.end;
+      }
+      const used = usageLine(this.ctx, sub, plan, sub.currentPeriodStart, sub.currentPeriodEnd);
+      if (used) lines.push(used);
+    }
+    lines.unshift(subscriptionLine(plan, sub.quantity, start, end));
+    return buildFor(this.ctx, { customer, subscription: sub, currency: plan.currency, lines, periodStart: start, periodEnd: end, applyCoupon: true }, "preview").invoice;
   }
 
   // ---------------------------------------------------------------- invoices

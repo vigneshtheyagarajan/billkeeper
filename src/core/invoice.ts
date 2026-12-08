@@ -1,4 +1,4 @@
-import { StateError, ValidationError } from "../util/errors.js";
+import { ValidationError } from "../util/errors.js";
 import { type Coupon, discountFor } from "./discounts.js";
 import { type TaxBreakdown, type TaxRate, computeTax } from "./tax.js";
 
@@ -23,8 +23,6 @@ export interface InvoiceLine {
   readonly planId: string | null;
   readonly periodStart: number | null;
   readonly periodEnd: number | null;
-  /** Present when the line exists because of a scheduled change (its proration, the period it started, its renewal). */
-  readonly scheduledChangeId?: string;
 }
 
 export interface Invoice {
@@ -78,7 +76,6 @@ export interface LineInput {
   readonly planId?: string | null;
   readonly periodStart?: number | null;
   readonly periodEnd?: number | null;
-  readonly scheduledChangeId?: string;
 }
 
 export interface BuildArgs {
@@ -113,7 +110,7 @@ export function buildInvoice(a: BuildArgs): Invoice {
   const subtotal = lines0.reduce((s, l) => s + l.amount, 0);
 
   const discount = a.coupon
-    ? discountFor(a.coupon, lines0.map((l) => ({ amount: l.amount, discountable: l.discountable ?? discountableByDefault(l.kind) })), a.currency)
+    ? discountFor(a.coupon, lines0.map((l) => ({ amount: l.amount, discountable: l.discountable ?? l.kind !== "proration_credit" })), a.currency)
     : { total: 0, perLine: lines0.map(() => 0) };
 
   const tax = computeTax(
@@ -133,11 +130,10 @@ export function buildInvoice(a: BuildArgs): Invoice {
     discountAmount: discount.perLine[i] as number,
     taxAmount: tax.perLine[i] as number,
     taxable: l.taxable ?? true,
-    discountable: l.discountable ?? discountableByDefault(l.kind),
+    discountable: l.discountable ?? l.kind !== "proration_credit",
     planId: l.planId ?? null,
     periodStart: l.periodStart ?? null,
     periodEnd: l.periodEnd ?? null,
-    ...(l.scheduledChangeId !== undefined ? { scheduledChangeId: l.scheduledChangeId } : {}),
   }));
 
   const raw = subtotal - discount.total + tax.exclusiveTotal;
@@ -189,11 +185,6 @@ export class InvoiceInvariantError extends Error {
 }
 
 /** The arithmetic every stored invoice must satisfy. Throws InvoiceInvariantError on the first violation. */
-/** Only subscription and usage lines take a coupon by default; credits, prorations and adjustments do not (BUG-11). */
-function discountableByDefault(kind: InvoiceLine["kind"]): boolean {
-  return kind === "subscription" || kind === "usage";
-}
-
 export function assertInvariants(inv: Invoice): void {
   const sum = (f: (l: InvoiceLine) => number): number => inv.lines.reduce((s, l) => s + f(l), 0);
   if (sum((l) => l.amount) !== inv.subtotal) throw new InvoiceInvariantError("line amounts do not add up to the subtotal");
@@ -235,13 +226,12 @@ export function recordFailedAttempt(inv: Invoice, nextAttemptAt: number | null, 
 }
 
 export function markUncollectible(inv: Invoice): Invoice {
-  // The wrong state is a conflict (409 invalid_state), like paying an invoice twice (BUG-57).
-  if (inv.status !== "open") throw new StateError("only an open invoice can be marked uncollectible", { status: inv.status });
+  if (inv.status !== "open") throw new ValidationError("only an open invoice can be marked uncollectible", { status: inv.status });
   return { ...inv, status: "uncollectible", nextAttemptAt: null };
 }
 
 export function voidInvoice(inv: Invoice, now: number): Invoice {
-  if (inv.status !== "open" && inv.status !== "draft") throw new StateError("only an open or draft invoice can be voided", { status: inv.status }); // BUG-57
+  if (inv.status !== "open" && inv.status !== "draft") throw new ValidationError("only an open or draft invoice can be voided", { status: inv.status });
   if (inv.amountPaid > 0) throw new ValidationError("an invoice with payments on it cannot be voided; refund it instead");
   return { ...inv, status: "void", voidedAt: now, nextAttemptAt: null };
 }

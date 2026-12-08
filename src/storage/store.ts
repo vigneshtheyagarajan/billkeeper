@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError, StateError, ValidationError } from "../util/errors.js";
+import { ConflictError, NotFoundError, StateError } from "../util/errors.js";
 import { idFor } from "../util/ids.js";
 import type { Coupon, Redemption } from "../core/discounts.js";
 import type { Customer } from "../core/customer.js";
@@ -7,40 +7,15 @@ import type { DomainEvent, NewEvent } from "../core/events.js";
 import type { Invoice } from "../core/invoice.js";
 import type { CreditNote, Payment, Refund } from "../core/payments.js";
 import type { Plan } from "../core/plans.js";
-import { type ScheduledChange, cancelScheduledChange, dueAtFor } from "../core/schedule.js";
 import type { Subscription } from "../core/subscription.js";
 import { DEFAULT_TAX_CONFIG, type TaxConfig, type TaxRate } from "../core/tax.js";
 import type { UsageRecord } from "../core/usage.js";
 import type { Delivery, Webhook } from "../core/webhooks.js";
-import { Db, type DbOptions, type Row } from "./db.js";
-export type { DbOptions, MigrationReport, MigrationStatus } from "./db.js";
+import { Db, type Row } from "./db.js";
 
 const parse = <T>(row: Row | undefined): T | undefined => (row ? (JSON.parse(String(row["data"])) as T) : undefined);
 const parseAll = <T>(rows: Row[]): T[] => rows.map((r) => JSON.parse(String(r["data"])) as T);
 const json = (v: unknown): string => JSON.stringify(v);
-
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
-/**
- * The lookup key of an email: lower case. SQLite replaces a lone UTF-16 surrogate by U+FFFD when it stores text, which
- * made different emails share one key (BUG-16), so an email with one is keyed by its UTF-16 code units in hex instead,
- * behind a NUL that no accepted email contains. Well-formed emails keep the key they always had.
- */
-export function emailKey(email: string): string {
-  const lower = email.toLowerCase();
-  if (!LONE_SURROGATE.test(lower)) return lower;
-  let hex = "";
-  for (let i = 0; i < lower.length; i++) hex += lower.charCodeAt(i).toString(16).padStart(4, "0");
-  return `\u0000utf16:${hex}`;
-}
-
-/** Filters for pageScheduledChanges; null (or empty) means no filter. */
-export interface ChangeFilter {
-  readonly statuses: readonly ScheduledChange["status"][] | null;
-  readonly from: number | null;
-  readonly to: number | null;
-  readonly kinds: readonly ("plan" | "quantity" | "coupon" | "cancel")[] | null;
-}
 
 export interface Page<T> {
   readonly items: T[];
@@ -62,17 +37,12 @@ export interface BalanceEntry {
 export class Store {
   constructor(readonly db: Db) {}
 
-  static open(path = ":memory:", options: DbOptions = {}): Store {
-    return new Store(new Db(path, options));
+  static open(path = ":memory:"): Store {
+    return new Store(new Db(path));
   }
 
   tx<T>(fn: () => T): T {
     return this.db.tx(fn);
-  }
-
-  /** Read on one consistent snapshot without blocking writers (see Db.read). */
-  read<T>(fn: () => T): T {
-    return this.db.read(fn);
   }
 
   close(): void {
@@ -84,7 +54,7 @@ export class Store {
     this.db.run(
       `INSERT INTO customers (id, email_key, deleted, created_at, data) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET email_key = excluded.email_key, deleted = excluded.deleted, data = excluded.data`,
-      c.id, emailKey(c.email), c.deletedAt === null ? 0 : 1, c.createdAt, json(c),
+      c.id, c.email.toLowerCase(), c.deletedAt === null ? 0 : 1, c.createdAt, json(c),
     );
   }
 
@@ -108,17 +78,11 @@ export class Store {
   }
 
   findCustomerByEmail(email: string): Customer | undefined {
-    return parse<Customer>(this.db.get("SELECT data FROM customers WHERE email_key = ? AND deleted = 0", emailKey(email)));
+    return parse<Customer>(this.db.get("SELECT data FROM customers WHERE email_key = ? AND deleted = 0", email.toLowerCase()));
   }
 
   listCustomers(limit: number, after: string | null): Page<Customer> {
     const rows = this.db.all("SELECT data FROM customers WHERE deleted = 0 AND id > ? ORDER BY id LIMIT ?", after ?? "", limit + 1);
-    return pageOf(parseAll<Customer>(rows), limit);
-  }
-
-  /** Every customer, deleted ones included (they keep their ledger and can still be refunded). */
-  listAllCustomers(limit: number, after: string | null): Page<Customer> {
-    const rows = this.db.all("SELECT data FROM customers WHERE id > ? ORDER BY id LIMIT ?", after ?? "", limit + 1);
     return pageOf(parseAll<Customer>(rows), limit);
   }
 
@@ -148,10 +112,9 @@ export class Store {
   // ---- coupons and redemptions
   putCoupon(c: Coupon): void {
     try {
-      // On update the code column follows the document too, so lookups by code find the current code (BUG-15).
       this.db.run(
         `INSERT INTO coupons (id, code, created_at, data) VALUES (?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET code = excluded.code, data = excluded.data`,
+         ON CONFLICT (id) DO UPDATE SET data = excluded.data`,
         c.id, c.code, c.createdAt, json(c),
       );
     } catch (e) {
@@ -212,21 +175,8 @@ export class Store {
     this.db.run(
       `INSERT INTO subscriptions (id, customer_id, plan_id, status, due_at, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET plan_id = excluded.plan_id, status = excluded.status, due_at = excluded.due_at, data = excluded.data`,
-      s.id, s.customerId, s.planId, s.status, dueAtFor(s, this.pendingScheduledChanges(s.id)), s.createdAt, json(s),
+      s.id, s.customerId, s.planId, s.status, dueAtOf(s), s.createdAt, json(s),
     );
-  }
-
-  /** The `due_at` column as stored (null when nothing is scheduled), for the integrity check. */
-  storedDueAt(id: string): number | null | undefined {
-    const r = this.db.get("SELECT due_at FROM subscriptions WHERE id = ?", id);
-    if (!r) return undefined;
-    return r["due_at"] === null ? null : Number(r["due_at"]);
-  }
-
-  /** Recompute one subscription's due_at after its scheduled changes moved. due_at is derived data: no version bump. */
-  private refreshDueAt(subscriptionId: string): void {
-    const s = this.getSubscription(subscriptionId);
-    if (s) this.db.run("UPDATE subscriptions SET due_at = ? WHERE id = ?", dueAtFor(s, this.pendingScheduledChanges(s.id)), s.id);
   }
 
   getSubscription(id: string): Subscription | undefined {
@@ -258,121 +208,9 @@ export class Store {
     return pageOf(parseAll<Subscription>(rows), limit);
   }
 
-  /** Subscriptions whose next step (trial end, renewal, cancellation, resume or a scheduled change) is at or before `now`. */
+  /** Subscriptions whose next scheduled step (trial end, renewal, cancellation or resume) is at or before `now`. */
   dueSubscriptions(now: number, limit: number): Subscription[] {
     return parseAll<Subscription>(this.db.all("SELECT data FROM subscriptions WHERE due_at IS NOT NULL AND due_at <= ? ORDER BY due_at, id LIMIT ?", now, limit));
-  }
-
-  // ---- scheduled changes (see docs/scheduled-changes.md)
-  /** Store a new pending change. Fails with ConflictError if the subscription already has a pending change at that instant. */
-  insertScheduledChange(c: ScheduledChange): void {
-    if (c.status !== "pending" || c.settledAt !== null) throw new StateError("only a pending change can be inserted", { id: c.id });
-    try {
-      this.db.run(
-        "INSERT INTO scheduled_changes (id, subscription_id, status, effective_at, created_at, settled_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        c.id, c.subscriptionId, c.status, c.effectiveAt, c.createdAt, null, json(c),
-      );
-    } catch (e) {
-      if (e instanceof Error && /UNIQUE/i.test(e.message) && /effective_at/.test(e.message)) {
-        throw new ConflictError("another change is already scheduled for that instant", { subscriptionId: c.subscriptionId, effectiveAt: c.effectiveAt });
-      }
-      if (e instanceof Error && /FOREIGN KEY/i.test(e.message)) throw new NotFoundError("subscription", c.subscriptionId);
-      throw e;
-    }
-    this.refreshDueAt(c.subscriptionId);
-  }
-
-  getScheduledChange(id: string): ScheduledChange | undefined {
-    return parse<ScheduledChange>(this.db.get("SELECT data FROM scheduled_changes WHERE id = ?", id));
-  }
-
-  requireScheduledChange(id: string): ScheduledChange {
-    const c = this.getScheduledChange(id);
-    if (!c) throw new NotFoundError("scheduled change", id);
-    return c;
-  }
-
-  /** A subscription's changes in date order; all of them (history included) unless a status is given. */
-  listScheduledChanges(subscriptionId: string, status: ScheduledChange["status"] | null = null): ScheduledChange[] {
-    const rows = status
-      ? this.db.all("SELECT data FROM scheduled_changes WHERE subscription_id = ? AND status = ? ORDER BY effective_at, created_at, id", subscriptionId, status)
-      : this.db.all("SELECT data FROM scheduled_changes WHERE subscription_id = ? ORDER BY effective_at, created_at, id", subscriptionId);
-    return parseAll<ScheduledChange>(rows);
-  }
-
-  /**
-   * One page of a subscription's changes in (effectiveAt, id) order, the filters applied before the limit. `after` is
-   * the position of the last row of the previous page: rows added since then land before or after it, so no row is
-   * skipped or repeated. Returns the rows and whether more follow.
-   */
-  pageScheduledChanges(subscriptionId: string, f: ChangeFilter, limit: number, after: { effectiveAt: number; id: string } | null): { items: ScheduledChange[]; more: boolean } {
-    const where = ["subscription_id = ?"];
-    const args: Array<string | number> = [subscriptionId];
-    if (f.statuses && f.statuses.length > 0) {
-      where.push(`status IN (${f.statuses.map(() => "?").join(", ")})`);
-      args.push(...f.statuses);
-    }
-    if (f.from !== null) {
-      where.push("effective_at >= ?");
-      args.push(f.from);
-    }
-    if (f.to !== null) {
-      where.push("effective_at < ?");
-      args.push(f.to);
-    }
-    if (f.kinds && f.kinds.length > 0) {
-      const kind: Record<ChangeFilter["kinds"] extends readonly (infer K)[] | null ? K : never, string> = {
-        cancel: "json_extract(data, '$.action.type') = 'cancel'",
-        plan: "json_extract(data, '$.action.planId') IS NOT NULL",
-        quantity: "json_extract(data, '$.action.quantity') IS NOT NULL",
-        coupon: "json_extract(data, '$.action.coupon') IS NOT NULL",
-      };
-      where.push(`(${f.kinds.map((k) => kind[k]).join(" OR ")})`);
-    }
-    if (after) {
-      where.push("(effective_at > ? OR (effective_at = ? AND id > ?))");
-      args.push(after.effectiveAt, after.effectiveAt, after.id);
-    }
-    const rows = parseAll<ScheduledChange>(this.db.all(`SELECT data FROM scheduled_changes WHERE ${where.join(" AND ")} ORDER BY effective_at, id LIMIT ?`, ...args, limit + 1));
-    return { items: rows.slice(0, limit), more: rows.length > limit };
-  }
-
-  /** Every pending change of every subscription, for the MRR forecast (one query instead of one per subscription). */
-  allPendingScheduledChanges(): ScheduledChange[] {
-    return parseAll<ScheduledChange>(this.db.all("SELECT data FROM scheduled_changes WHERE status = 'pending' ORDER BY subscription_id, effective_at, created_at, id"));
-  }
-
-  pendingScheduledChanges(subscriptionId: string): ScheduledChange[] {
-    return this.listScheduledChanges(subscriptionId, "pending");
-  }
-
-  /**
-   * Record that a pending change was applied, skipped or canceled. This is the exactly-once guard: the row is only
-   * updated while it is still pending, so a second settle of the same change (a retried run, a concurrent cancel) fails
-   * with ConflictError and rolls back the caller's transaction together with whatever it did to the subscription.
-   */
-  settleScheduledChange(next: ScheduledChange): void {
-    if (next.status === "pending" || next.settledAt === null) throw new StateError("a settled change needs a final status and settledAt", { id: next.id });
-    const r = this.db.run(
-      `UPDATE scheduled_changes SET status = ?, settled_at = ?, data = ?
-       WHERE id = ? AND status = 'pending' AND subscription_id = ? AND effective_at = ?`,
-      next.status, next.settledAt, json(next), next.id, next.subscriptionId, next.effectiveAt,
-    );
-    if (r.changes !== 1) {
-      const current = this.getScheduledChange(next.id);
-      if (!current) throw new NotFoundError("scheduled change", next.id);
-      throw new ConflictError(`the scheduled change is already ${current.status}`, { id: next.id, status: current.status });
-    }
-    this.refreshDueAt(next.subscriptionId);
-  }
-
-  /** Cancel every pending change of a subscription (it ended, or the caller withdrew them all). Returns what was canceled. */
-  cancelPendingScheduledChanges(subscriptionId: string, note: string, now: number): ScheduledChange[] {
-    return this.tx(() => {
-      const out = this.pendingScheduledChanges(subscriptionId).map((c) => cancelScheduledChange(c, now, note));
-      for (const c of out) this.settleScheduledChange(c);
-      return out;
-    });
   }
 
   countSubscriptionsByStatus(): Record<string, number> {
@@ -470,12 +308,6 @@ export class Store {
     return r ? usageFrom(r) : undefined;
   }
 
-  /** The sum of the quantities in [start, end), computed by SQLite (exact up to 2^63; the caller checks the range). */
-  usageSumInWindow(subscriptionId: string, meter: string, start: number, end: number): number {
-    const r = this.db.get("SELECT COALESCE(SUM(quantity), 0) AS s FROM usage_records WHERE subscription_id = ? AND meter = ? AND ts >= ? AND ts < ?", subscriptionId, meter, start, end);
-    return Number(r?.["s"] ?? 0);
-  }
-
   usageInWindow(subscriptionId: string, meter: string, start: number, end: number): UsageRecord[] {
     return this.db
       .all("SELECT * FROM usage_records WHERE subscription_id = ? AND meter = ? AND ts >= ? AND ts < ? ORDER BY ts, id", subscriptionId, meter, start, end)
@@ -486,7 +318,7 @@ export class Store {
   putPayment(p: Payment): void {
     this.db.run(
       `INSERT INTO payments (id, invoice_id, customer_id, status, created_at, data) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET status = excluded.status, data = excluded.data`,
+       ON CONFLICT (id) DO UPDATE SET data = excluded.data`,
       p.id, p.invoiceId, p.customerId, p.status, p.createdAt, json(p),
     );
   }
@@ -526,9 +358,6 @@ export class Store {
     return this.tx(() => {
       const c = this.requireCustomer(customerId);
       const after = c.balance + amount;
-      // Past 2^53 a sum is no longer exact: it used to be stored rounded, and every invoice after it used that wrong
-      // credit. Refuse it instead.
-      if (!Number.isSafeInteger(after)) throw new ValidationError(`the balance would be more than ${Number.MAX_SAFE_INTEGER} minor units`, { customerId, balance: c.balance, amount });
       if (after < 0) throw new StateError("a customer's balance cannot go below zero", { customerId, balance: c.balance, amount });
       this.db.run(
         "INSERT INTO balance_entries (customer_id, amount, balance_after, reason, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -616,19 +445,6 @@ export class Store {
     this.db.run("UPDATE deliveries SET status = ?, next_attempt_at = ?, data = ? WHERE id = ?", d.status, d.nextAttemptAt, json(d), d.id);
   }
 
-  /**
-   * Claim a due delivery before sending it, so two dispatchers running at once do not both send it: its next attempt is
-   * moved to `leaseUntil` only if it is still pending and still due at `expected`. Returns false if someone else took it.
-   */
-  claimDelivery(id: string, expected: number | null, leaseUntil: number): boolean {
-    return (
-      this.db.run(
-        "UPDATE deliveries SET next_attempt_at = ?, data = json_set(data, '$.nextAttemptAt', ?) WHERE id = ? AND status = 'pending' AND next_attempt_at IS ?",
-        leaseUntil, leaseUntil, id, expected,
-      ).changes === 1
-    );
-  }
-
   getDelivery(id: string): Delivery | undefined {
     return parse<Delivery>(this.db.get("SELECT data FROM deliveries WHERE id = ?", id));
   }
@@ -645,10 +461,6 @@ export class Store {
   getSetting<T>(key: string, fallback: T): T {
     const r = this.db.get("SELECT value FROM settings WHERE key = ?", key);
     return r ? (JSON.parse(String(r["value"])) as T) : fallback;
-  }
-
-  deleteSetting(key: string): void {
-    this.db.run("DELETE FROM settings WHERE key = ?", key);
   }
 
   setSetting(key: string, value: unknown): void {
@@ -678,44 +490,6 @@ export class Store {
 
   putIdempotent(key: string, requestHash: string, response: string, status: number, now: number): void {
     this.db.run("INSERT OR IGNORE INTO idempotency_keys (key, request_hash, response, status, created_at) VALUES (?, ?, ?, ?, ?)", key, requestHash, response, status, now);
-  }
-
-  /**
-   * Claim an idempotency key before running the request, atomically, so two requests with the same key at the same
-   * time cannot both run. A claim is a row with status 0 until finishIdempotent stores the answer.
-   * - "claimed": go ahead (a new key, or a claim older than `staleMs`, left by a crash);
-   * - "replay": the key already has an answer for this same request;
-   * - "mismatch": the key was used for a different request;
-   * - "in_progress": the same request is running right now.
-   */
-  claimIdempotent(key: string, requestHash: string, now: number, staleMs = 120_000):
-    | { state: "claimed" }
-    | { state: "replay"; response: string; status: number }
-    | { state: "mismatch" }
-    | { state: "in_progress" } {
-    return this.tx(() => {
-      const seen = this.getIdempotent(key);
-      if (!seen) {
-        this.db.run("INSERT INTO idempotency_keys (key, request_hash, response, status, created_at) VALUES (?, ?, '', 0, ?)", key, requestHash, now);
-        return { state: "claimed" as const };
-      }
-      if (seen.requestHash !== requestHash) return { state: "mismatch" as const };
-      if (seen.status !== 0) return { state: "replay" as const, response: seen.response, status: seen.status };
-      const at = Number(this.db.get("SELECT created_at FROM idempotency_keys WHERE key = ?", key)?.["created_at"] ?? 0);
-      if (now - at < staleMs) return { state: "in_progress" as const };
-      this.db.run("UPDATE idempotency_keys SET created_at = ? WHERE key = ? AND status = 0", now, key);
-      return { state: "claimed" as const };
-    });
-  }
-
-  /** Store the answer of a claimed key, for replays. */
-  finishIdempotent(key: string, response: string, status: number): void {
-    this.db.run("UPDATE idempotency_keys SET response = ?, status = ? WHERE key = ? AND status = 0", response, status, key);
-  }
-
-  /** Give up a claim (the request failed): the key can be used again, as an error was never stored. */
-  releaseIdempotent(key: string): void {
-    this.db.run("DELETE FROM idempotency_keys WHERE key = ? AND status = 0", key);
   }
 
   purgeIdempotent(olderThan: number): number {
@@ -753,5 +527,18 @@ function eventFrom(r: Row): DomainEvent {
   };
 }
 
-/** Moved to core/schedule.ts (the forecast needs it too); re-exported here for existing callers. */
-export { dueAtFor } from "../core/schedule.js";
+/** The next time something must happen to this subscription, or null when nothing is scheduled. */
+function dueAtOf(s: Subscription): number | null {
+  switch (s.status) {
+    case "trialing":
+      return s.trialEnd;
+    case "paused":
+      return s.resumesAt;
+    case "active":
+      return s.currentPeriodEnd;
+    case "past_due":
+      return s.cancelAtPeriodEnd ? s.currentPeriodEnd : null;
+    default:
+      return null;
+  }
+}

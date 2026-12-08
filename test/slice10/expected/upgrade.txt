@@ -1,7 +1,0 @@
-1. schema version 3; this build knows up to 4; pending: 4 (scheduled subscription changes)
-2. backup written at schema version 3
-3. upgraded from 3 to 4: applied 4 (scheduled subscription changes)
-4. verify: OK; checked {"customers":10,"invoices":15,"subscriptions":12,"payments":18}
-   MRR {"USD":5542,"EUR":6500}; 3 active subscriptions
-5. scheduled a change for 2025-04-15T00:00:00.000Z: pending
-6. opened again: applied 0 migration(s), schema version 4

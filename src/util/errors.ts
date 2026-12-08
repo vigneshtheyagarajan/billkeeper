@@ -24,7 +24,6 @@ export class ValidationError extends BillingError {
   }
 }
 
-/** The object asked for does not exist (HTTP 404, code not_found). */
 export class NotFoundError extends BillingError {
   constructor(kind: string, id: string) {
     super(`${kind} ${id} does not exist`, "not_found", 404, { kind, id });
@@ -45,7 +44,6 @@ export class StateError extends BillingError {
   }
 }
 
-/** A request without the right API key (HTTP 401, code unauthorized). */
 export class AuthError extends BillingError {
   constructor(message = "missing or invalid API key") {
     super(message, "unauthorized", 401);
@@ -59,46 +57,6 @@ export class GatewayError extends BillingError {
   }
 }
 
-/**
- * The database is locked by another writer (another engine, a backup, a long transaction) for longer than the busy
- * timeout. Nothing was written; the same request can be sent again (with the same Idempotency-Key, if it had one).
- */
-export class BusyError extends BillingError {
-  constructor(message = "the database is busy; nothing was written, retry in a moment") {
-    super(message, "busy", 503, { retryable: true });
-  }
-}
-
-/**
- * The database was written by a newer Billkeeper: its schema has migrations this build does not know. This build
- * refuses to touch it (it could misread or damage what the newer version wrote). Use the newer version, or restore the
- * backup taken before the upgrade.
- */
-export class SchemaTooNewError extends BillingError {
-  constructor(found: number, known: number) {
-    super(
-      `this database is at schema version ${found}, written by a newer Billkeeper; this build knows schema versions up to ${known} and will not open it. Run the newer version, or restore the backup taken before it upgraded the database (docs/upgrading.md)`,
-      "schema_too_new",
-      500,
-      { found, known },
-    );
-  }
-}
-
-/** One step of a database upgrade failed. The whole upgrade was rolled back: the database is as it was before. */
-export class MigrationError extends BillingError {
-  constructor(version: number, name: string, from: number, cause: unknown) {
-    const why = cause instanceof Error ? cause.message : String(cause);
-    super(
-      `migration ${version} (${name}) failed: ${why}. Nothing was changed: the database is still at schema version ${from}`,
-      "migration_failed",
-      500,
-      { version, name, from },
-    );
-  }
-}
-
-/** Whether an error is one Billkeeper threw on purpose, with a stable `code` that is safe to show to a client. */
 export function isBillingError(e: unknown): e is BillingError {
   return e instanceof BillingError;
 }

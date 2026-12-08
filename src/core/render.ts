@@ -63,11 +63,8 @@ export function renderInvoiceHtml(inv: Invoice, customer: Customer | null, selle
   for (const t of inv.taxBreakdown) {
     totals.push(`<tr><td colspan="2">${esc(t.name)} ${esc(ppmToPercent(t.percentPpm))}%${t.inclusive ? " (included)" : ""}</td><td class="n">${esc(formatAmount(t.taxAmount, c))}</td></tr>`);
   }
-  // The same lines as the text invoice (BUG-10): the reverse-charge statement, and credit given to the balance.
-  if (inv.reverseCharge) totals.push(`<tr><td colspan="3">Reverse charge: the customer accounts for the tax.</td></tr>`);
   totals.push(`<tr class="total"><td colspan="2">Total</td><td class="n">${esc(formatAmount(inv.total, c))}</td></tr>`);
   if (inv.creditApplied > 0) totals.push(`<tr><td colspan="2">Credit applied</td><td class="n">${esc(formatAmount(-inv.creditApplied, c))}</td></tr>`);
-  if (inv.balanceCredited > 0) totals.push(`<tr><td colspan="2">Credited to your balance</td><td class="n">${esc(formatAmount(inv.balanceCredited, c))}</td></tr>`);
   totals.push(`<tr class="total"><td colspan="2">Amount due</td><td class="n">${esc(formatAmount(inv.amountDue - inv.amountPaid, c))}</td></tr>`);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Invoice ${esc(inv.number ?? "draft")}</title>
@@ -75,7 +72,7 @@ export function renderInvoiceHtml(inv: Invoice, customer: Customer | null, selle
 <body>
 <h1>${esc(seller)}</h1>
 <p>Invoice <strong>${esc(inv.number ?? "(draft)")}</strong> &middot; ${esc(inv.status)}<br>Date: ${esc(shortDate(inv.createdAt))}${inv.dueAt !== null ? ` &middot; Due: ${esc(shortDate(inv.dueAt))}` : ""}</p>
-${customer ? `<p>Bill to: ${esc(customer.name)} &lt;${esc(customer.email)}&gt;${customer.taxId ? `<br>Tax id: ${esc(customer.taxId)}` : ""}</p>` : ""}
+${customer ? `<p>Bill to: ${esc(customer.name)} &lt;${esc(customer.email)}&gt;</p>` : ""}
 <table><thead><tr><th>Description</th><th class="n">Qty</th><th class="n">Amount (${esc(c)})</th></tr></thead>
 <tbody>
 ${rows}
@@ -92,14 +89,12 @@ export function invoicesToCsv(invoices: readonly Invoice[]): string {
     if (/^[=+\-@\t\r]/.test(s) && typeof v === "string") s = `'${s}`;
     return `"${s.replace(/"/g, '""')}"`;
   };
-  // Amounts are plain numbers such as -12.34: no formula guard, so a spreadsheet reads them as numbers (BUG-5).
-  const amount = (minor: number, currency: string): string => `"${formatAmount(minor, currency)}"`;
   const rows: string[] = [header.join(",")];
   for (const inv of invoices) {
     for (const l of inv.lines) {
       rows.push([
         cell(inv.number ?? inv.id), cell(inv.status), cell(inv.customerId), cell(inv.currency), cell(l.description), cell(l.kind), cell(l.quantity),
-        amount(l.amount, inv.currency), amount(l.discountAmount, inv.currency), amount(l.taxAmount, inv.currency),
+        cell(formatAmount(l.amount, inv.currency)), cell(formatAmount(l.discountAmount, inv.currency)), cell(formatAmount(l.taxAmount, inv.currency)),
         cell(l.periodStart === null ? "" : new Date(l.periodStart).toISOString()), cell(l.periodEnd === null ? "" : new Date(l.periodEnd).toISOString()),
       ].join(","));
     }

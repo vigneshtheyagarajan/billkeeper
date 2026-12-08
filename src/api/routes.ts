@@ -1,4 +1,3 @@
-import { getChange, listChanges, parseChangeQuery, viewById } from "../billing/change-api.js";
 import { dispatchDue } from "../billing/dispatcher.js";
 import type { Billing } from "../billing/engine.js";
 import { verifyIntegrity } from "../billing/integrity.js";
@@ -7,15 +6,14 @@ import { searchCustomers, searchInvoices } from "../billing/search.js";
 import { collectMetrics } from "../billing/metrics.js";
 import { listCurrencies } from "../core/currencies.js";
 import { exportCatalog, importCatalog } from "../billing/catalog.js";
-import { agingReport, checkRange, mrrReport, overview, revenueReport } from "../billing/reports.js";
-import { mrrForecast, parseForecastQuery } from "../billing/forecast.js";
+import { agingReport, mrrReport, overview, revenueReport } from "../billing/reports.js";
 import { parseCouponActive } from "../core/discounts.js";
 import { invoicesToCsv, renderInvoiceHtml, renderInvoiceText } from "../core/render.js";
 import type { TaxConfig } from "../core/tax.js";
 import { maskSecret, newSecret, parseWebhookActive, parseWebhookInput } from "../core/webhooks.js";
 import { NotFoundError, StateError, ValidationError } from "../util/errors.js";
 import { idFor } from "../util/ids.js";
-import { fieldsOf, optEnum, optString, parseTimestamp, reqArray, reqInt, reqString } from "../util/validate.js";
+import { asObject, optEnum, optString, parseTimestamp, reqArray, reqInt, reqString } from "../util/validate.js";
 import { type Route, created, ok, parseLimit, route } from "./http.js";
 import type { ServerOptions } from "./server.js";
 
@@ -25,7 +23,7 @@ function timeQuery(q: URLSearchParams, key: string, fallback: number): number {
 }
 
 function parseTaxConfig(body: unknown): TaxConfig {
-  const o = fieldsOf(body, ["sellerCountry", "reverseChargeCountries", "rounding"]);
+  const o = asObject(body);
   const seller = optString(o, "sellerCountry", 2);
   const countries = o["reverseChargeCountries"] === undefined ? null : reqArray(o, "reverseChargeCountries", 100).map((c) => String(c).toUpperCase());
   if (countries && countries.some((c) => !/^[A-Z]{2}$/.test(c))) throw new ValidationError("reverseChargeCountries must be two-letter country codes");
@@ -36,19 +34,7 @@ function parseTaxConfig(body: unknown): TaxConfig {
   };
 }
 
-/** The list query of scheduled changes; a parameter given twice is refused rather than silently taking the first. */
-function changeQuery(q: URLSearchParams) {
-  const names = [...q.keys()];
-  const twice = names.filter((n, i) => names.indexOf(n) !== i);
-  if (twice.length > 0) throw new ValidationError(`${twice[0]} is given more than once; give one value, or several separated by commas`);
-  return parseChangeQuery((n) => q.get(n), names);
-}
-
 export function buildRoutes(b: Billing, options: ServerOptions): Route[] {
-  return routeTable(b, options);
-}
-
-function routeTable(b: Billing, options: ServerOptions): Route[] {
   const s = b.store;
   return [
     // ---- customers
@@ -64,7 +50,7 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
       return ok({ balance: c.balance, currency: c.currency, entries: s.listBalanceEntries(c.id) });
     }),
     route("POST", "/v1/customers/:id/balance", (r) => {
-      const o = fieldsOf(r.body, ["amount", "reason"]);
+      const o = asObject(r.body);
       return ok(b.adjustBalance(r.params["id"] as string, reqInt(o, "amount"), reqString(o, "reason", 200)));
     }),
     route("GET", "/v1/customers/:id/credit-notes", (r) => ok({ items: s.listCreditNotesForCustomer(s.requireCustomer(r.params["id"] as string).id) })),
@@ -103,17 +89,6 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
       return out.duplicate ? ok(out) : created(out);
     }),
 
-    // ---- scheduled changes (0.2): strict input, see docs/api.md
-    route("POST", "/v1/subscriptions/:id/scheduled-changes", (r) => created(viewById(b.ctx, b.scheduleChange(r.params["id"] as string, r.body)))),
-    route("GET", "/v1/subscriptions/:id/scheduled-changes", (r) => ok(listChanges(b.ctx, r.params["id"] as string, changeQuery(r.query)))),
-    route("GET", "/v1/subscriptions/:id/scheduled-changes/:changeId", (r) => ok(getChange(b.ctx, r.params["id"] as string, r.params["changeId"] as string))),
-    route("POST", "/v1/subscriptions/:id/scheduled-changes/:changeId/cancel", (r) => {
-      if (r.body !== undefined && !(typeof r.body === "object" && r.body !== null && !Array.isArray(r.body) && Object.keys(r.body).length === 0)) {
-        throw new ValidationError("this request takes no body");
-      }
-      return ok(viewById(b.ctx, b.cancelScheduledChange(r.params["id"] as string, r.params["changeId"] as string)));
-    }),
-
     // ---- invoices and payments
     route("GET", "/v1/invoices", (r) => ok(s.listInvoices(r.query.get("status"), parseLimit(r.query), r.query.get("after")))),
     route("GET", "/v1/invoices/:id", (r) => ok(s.requireInvoice(r.params["id"] as string))),
@@ -127,14 +102,13 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
     }),
     route("GET", "/v1/invoices/:id/payments", (r) => ok({ items: s.listPaymentsForInvoice(s.requireInvoice(r.params["id"] as string).id) })),
     route("POST", "/v1/invoices/:id/pay", async (r) => ok(await b.collectInvoice(r.params["id"] as string))),
-    route("POST", "/v1/invoices/:id/mark-paid", (r) => ok(b.payManually(r.params["id"] as string, reqString(fieldsOf(r.body, ["reference"]), "reference", 100)))),
+    route("POST", "/v1/invoices/:id/mark-paid", (r) => ok(b.payManually(r.params["id"] as string, reqString(asObject(r.body), "reference", 100)))),
     route("POST", "/v1/invoices/:id/void", (r) => ok(b.voidInvoice(r.params["id"] as string))),
     route("POST", "/v1/invoices/:id/uncollectible", (r) => ok(b.markUncollectible(r.params["id"] as string))),
     route("POST", "/v1/refunds", async (r) => created(await b.refundPayment(r.body))),
     route("GET", "/v1/exports/invoices.csv", (r) => {
       const to = timeQuery(r.query, "to", b.clock.now() + 1);
       const from = timeQuery(r.query, "from", to - 31 * 86_400_000);
-      checkRange(from, to);
       return { status: 200, body: null, text: { contentType: "text/csv; charset=utf-8", content: invoicesToCsv(s.listInvoicesBetween(from, to)) } };
     }),
 
@@ -142,7 +116,6 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
     route("POST", "/v1/run", async () => ok(await b.runDue())),
     route("GET", "/v1/reports/overview", () => ok(overview(b.ctx))),
     route("GET", "/v1/reports/mrr", () => ok(mrrReport(b.ctx))),
-    route("GET", "/v1/reports/mrr-forecast", (r) => ok(mrrForecast(b.ctx, parseForecastQuery((n) => r.query.get(n), [...r.query.keys()])))),
     route("GET", "/v1/reports/aging", () => ok({ buckets: agingReport(b.ctx, b.clock.now()) })),
     route("GET", "/v1/reports/revenue", (r) => {
       const to = timeQuery(r.query, "to", b.clock.now() + 1);
@@ -161,13 +134,7 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
     }),
     route("GET", "/v1/search/customers", (r) => ok({ items: searchCustomers(b.ctx, r.query.get("q") ?? "", parseLimit(r.query)) })),
     route("GET", "/v1/search/invoices", (r) => {
-      const num = (k: string): number | undefined => {
-        const raw = r.query.get(k);
-        if (raw === null) return undefined;
-        // A whole number of minor units; anything else is refused, never silently dropped.
-        if (!/^-?\d{1,15}$/.test(raw)) throw new ValidationError(`${k} must be a whole number of minor units`);
-        return Number(raw);
-      };
+      const num = (k: string): number | undefined => (r.query.get(k) === null ? undefined : Number(r.query.get(k)));
       const f: Record<string, unknown> = {};
       for (const k of ["status", "customerId"]) if (r.query.get(k)) f[k] = r.query.get(k);
       for (const k of ["minTotal", "maxTotal"]) if (num(k) !== undefined) f[k] = num(k);
@@ -179,7 +146,7 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
 
     // ---- events and webhooks
     route("GET", "/v1/events", (r) => {
-      const after = r.query.get("after") === null ? 0 : reqInt({ after: Number(r.query.get("after")) }, "after", 0); // BUG-50: name the real field
+      const after = r.query.get("after") === null ? 0 : reqInt({ v: Number(r.query.get("after")) }, "v", 0);
       const items = s.listEvents(after, parseLimit(r.query, 100, 500), r.query.get("type"), r.query.get("customerId"));
       return ok({ items, next: items.length > 0 ? items[items.length - 1]?.seq ?? null : null });
     }),
@@ -192,8 +159,7 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
       }
       const hook = { id: idFor("webhook"), url: input.url, secret: newSecret(), events: input.events, active: true, createdAt: b.clock.now() };
       b.store.tx(() => s.putWebhook(hook));
-      // The secret is shown once: a replay of this creation gets it masked, and only the masked form is kept (BUG-49).
-      return { ...created(hook), replayBody: { ...hook, secret: maskSecret(hook.secret) } };
+      return created(hook);
     }),
     route("GET", "/v1/webhooks", () => ok({ items: s.listWebhooks().map((w) => ({ ...w, secret: maskSecret(w.secret) })) })),
     route("PATCH", "/v1/webhooks/:id", (r) => {
@@ -207,11 +173,7 @@ function routeTable(b: Billing, options: ServerOptions): Route[] {
       if (!s.deleteWebhook(r.params["id"] as string)) throw new NotFoundError("webhook", r.params["id"] as string);
       return ok({ deleted: true });
     }),
-    route("GET", "/v1/webhooks/:id/deliveries", (r) => {
-      // An endpoint that does not exist is a 404, like every other route with an id (BUG-56).
-      if (!s.getWebhook(r.params["id"] as string)) throw new NotFoundError("webhook", r.params["id"] as string);
-      return ok({ items: s.listDeliveries(r.params["id"] as string, parseLimit(r.query)) });
-    }),
+    route("GET", "/v1/webhooks/:id/deliveries", (r) => ok({ items: s.listDeliveries(r.params["id"] as string, parseLimit(r.query)) })),
     route("POST", "/v1/webhooks/dispatch", async () => ok(await dispatchDue(b.ctx, { allowPrivateHosts: options.allowPrivateWebhookHosts ?? false }))),
   ];
 }

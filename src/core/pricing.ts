@@ -61,31 +61,6 @@ function volume(tiers: readonly Tier[], quantity: number, currency: string): Pri
   return { amount: money(amount, currency), steps };
 }
 
-/**
- * The most one period of one subscription may cost (plan price x quantity), and the most the usage of one period may
- * cost: 10^15 minor units (10 trillion in a two-decimal currency). An invoice adds at most a proration credit, the
- * usage and tax to it, so every sum on it stays far below 2^53, where whole numbers stop being exact.
- */
-export const MAX_PERIOD_CHARGE = 1_000_000_000_000_000;
-
-/**
- * The price of one period, checked against MAX_PERIOD_CHARGE. Throws ValidationError with a message naming `what`
- * (for example "after this change, one period") when it is over, including when it is too large to compute at all.
- */
-export function checkPeriodCharge(pricing: Pricing, quantity: number, currency: string, what = "one period"): number {
-  let amount: number;
-  try {
-    amount = chargeFor(pricing, quantity, currency).amount.amount;
-  } catch (e) {
-    if (!(e instanceof ValidationError)) throw e;
-    amount = Infinity;
-  }
-  if (amount > MAX_PERIOD_CHARGE) {
-    throw new ValidationError(`${what} would cost more than ${MAX_PERIOD_CHARGE} minor units, the most one period may cost`, { limit: MAX_PERIOD_CHARGE, quantity });
-  }
-  return amount;
-}
-
 /** The charge for `quantity` units under `pricing`. Quantity is the number of seats (or units, for usage prices). */
 export function chargeFor(pricing: Pricing, quantity: number, currency: string): Priced {
   checkQuantity(quantity);
@@ -115,24 +90,6 @@ export function chargeFor(pricing: Pricing, quantity: number, currency: string):
       };
     }
   }
-}
-
-/**
- * The usage of one period, checked against MAX_PERIOD_CHARGE like the recurring price: usage recorded past it could
- * never be invoiced, and the renewal that bills it would fail at every billing run.
- */
-export function checkUsageCharge(spec: UsageSpec, usedQuantity: number, currency: string): number {
-  let amount: number;
-  try {
-    amount = usageCharge(spec, usedQuantity, currency).amount.amount;
-  } catch (e) {
-    if (!(e instanceof ValidationError)) throw e;
-    amount = Infinity;
-  }
-  if (amount > MAX_PERIOD_CHARGE) {
-    throw new ValidationError(`with this record the usage of the period would cost more than ${MAX_PERIOD_CHARGE} minor units, the most one period may cost`, { limit: MAX_PERIOD_CHARGE });
-  }
-  return amount;
 }
 
 /** The charge for a metered quantity: units covered by `includedUnits` are free, the rest follow the usage price. */

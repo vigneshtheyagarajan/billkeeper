@@ -1,11 +1,7 @@
 import { ValidationError } from "../util/errors.js";
-import { fieldsOf, optBool, optString, reqInt, reqString } from "../util/validate.js";
+import { asObject, optString, reqInt, reqString } from "../util/validate.js";
 
-/**
- * "duplicate": a second record of a gateway charge that was already recorded (left by the 0.1.0 replay bug and marked
- * by `billkeeper replay-credits --reverse`). It counts nowhere: not as money received, not as refundable.
- */
-export type PaymentStatus = "succeeded" | "failed" | "duplicate";
+export type PaymentStatus = "succeeded" | "failed";
 
 export interface Payment {
   readonly id: string;
@@ -71,10 +67,9 @@ export interface RefundInput {
 }
 
 export function parseRefundInput(body: unknown): RefundInput {
-  const o = fieldsOf(body, ["paymentId", "amount", "reason", "toBalance"]);
+  const o = asObject(body);
   const amount = o["amount"] === undefined || o["amount"] === null ? null : reqInt(o, "amount", 1, 1_000_000_000_000);
-  // A checked boolean: "true" or 1 must not silently mean "refund to the card" (BUG-9).
-  const toBalance = optBool(o, "toBalance") ?? false;
+  const toBalance = o["toBalance"] === true;
   return { paymentId: reqString(o, "paymentId", 60), amount, reason: optString(o, "reason", 200) ?? null, toBalance };
 }
 

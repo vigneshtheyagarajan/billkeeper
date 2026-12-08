@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ValidationError } from "../util/errors.js";
-import { fieldsOf, optBool, reqArray, reqString } from "../util/validate.js";
+import { asObject, optBool, reqArray, reqString } from "../util/validate.js";
 import { EVENT_TYPES } from "./events.js";
 import { MINUTE, HOUR } from "../util/clock.js";
 
@@ -39,7 +39,7 @@ const PATTERN_OK = (p: string): boolean =>
   p === "*" || (EVENT_TYPES as readonly string[]).includes(p) || (p.endsWith(".*") && EVENT_TYPES.some((t) => t.startsWith(p.slice(0, -1))));
 
 export function parseWebhookInput(body: unknown): WebhookInput {
-  const o = fieldsOf(body, ["url", "events"]);
+  const o = asObject(body);
   const url = reqString(o, "url", 2000);
   let parsed: URL;
   try {
@@ -60,7 +60,7 @@ export function parseWebhookInput(body: unknown): WebhookInput {
 }
 
 export function parseWebhookActive(body: unknown): boolean {
-  const v = optBool(fieldsOf(body, ["active"]), "active");
+  const v = optBool(asObject(body), "active");
   if (v === undefined) throw new ValidationError("active is required");
   return v;
 }

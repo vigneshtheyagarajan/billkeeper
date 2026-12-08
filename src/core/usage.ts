@@ -1,5 +1,5 @@
 import { ValidationError } from "../util/errors.js";
-import { fieldsOf, optString, optTimestamp, reqInt, reqString } from "../util/validate.js";
+import { asObject, optString, optTimestamp, reqInt, reqString } from "../util/validate.js";
 import type { Aggregation } from "./plans.js";
 
 export interface UsageRecord {
@@ -23,7 +23,7 @@ export interface UsageInput {
 export const MAX_USAGE_QUANTITY = 1_000_000_000_000;
 
 export function parseUsageInput(body: unknown): UsageInput {
-  const o = fieldsOf(body, ["meter", "quantity", "timestamp", "idempotencyKey"]);
+  const o = asObject(body);
   const key = optString(o, "idempotencyKey", 100);
   if (key === undefined) throw new ValidationError("idempotencyKey is required so a retried request cannot count twice");
   if (!/^[A-Za-z0-9._:-]{1,100}$/.test(key)) throw new ValidationError("idempotencyKey may use only letters, digits and . _ : -");

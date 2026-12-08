@@ -1,6 +1,6 @@
 import { ValidationError } from "../util/errors.js";
-import { fieldsOf, optBool, optString, reqString } from "../util/validate.js";
-import { allocate, allocateSigned, mulRatio, money, percentToPpm, PPM } from "./money.js";
+import { asObject, optBool, optString, reqString } from "../util/validate.js";
+import { allocate, mulRatio, money, percentToPpm, PPM } from "./money.js";
 
 /** A tax rate for one place. `country: "*"` means every country; a null `region` means the whole country. */
 export interface TaxRate {
@@ -24,7 +24,7 @@ export interface TaxRateInput {
 }
 
 export function parseTaxRateInput(body: unknown): TaxRateInput {
-  const o = fieldsOf(body, ["name", "country", "region", "percent", "inclusive"]);
+  const o = asObject(body);
   const country = reqString(o, "country", 2).toUpperCase();
   if (country !== "*" && !/^[A-Z]{2}$/.test(country)) throw new ValidationError("country must be a two-letter code, or * for every country");
   const region = optString(o, "region", 10);
@@ -70,8 +70,7 @@ export function isReverseCharge(ctx: TaxContext, config: TaxConfig): boolean {
 
 /**
  * The rates that apply to a buyer: active rates for the buyer's country (or "*") whose region is empty or equal to the
- * buyer's region. A region-specific rate with the same name as a country-wide one replaces it; of two rates with the
- * same name for the same place, the most recently created one applies.
+ * buyer's region. A region-specific rate with the same name as a country-wide one replaces it.
  */
 export function selectRates(rates: readonly TaxRate[], ctx: TaxContext, config: TaxConfig): TaxRate[] {
   if (isReverseCharge(ctx, config)) return [];
@@ -79,10 +78,7 @@ export function selectRates(rates: readonly TaxRate[], ctx: TaxContext, config: 
   const byName = new Map<string, TaxRate>();
   for (const r of matching) {
     const have = byName.get(r.name);
-    const samePlace = have !== undefined && have.country === r.country && have.region === r.region;
-    // Two active rates with one name for one place (an old and a new VAT rate): the newest wins, ties by id (BUG-7).
-    const newer = samePlace && (r.createdAt > have.createdAt || (r.createdAt === have.createdAt && r.id > have.id));
-    if (!have || (have.region === null && r.region !== null) || (have.country === "*" && r.country !== "*" && have.region === r.region) || newer) byName.set(r.name, r);
+    if (!have || (have.region === null && r.region !== null) || (have.country === "*" && r.country !== "*" && have.region === r.region)) byName.set(r.name, r);
   }
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
@@ -182,5 +178,46 @@ export function computeTax(lines: readonly TaxableLine[], rates: readonly TaxRat
   return { perLine, exclusiveTotal, inclusiveTotal, breakdown };
 }
 
-// allocateSigned lives in money.ts (shareOf needs it too); it is re-exported here, where it has always been.
-export { allocateSigned } from "./money.js";
+function floorDiv(a: bigint, b: bigint): bigint {
+  const q = a / b;
+  return a % b !== 0n && a < 0n !== b < 0n ? q - 1n : q;
+}
+
+/**
+ * Split `total` over weights that may be negative (credit lines) in proportion to the weights, so the parts add up to
+ * `total` exactly. Each part is floor(total * w / sum(w)); the leftover units go to the largest remainders, earlier index first.
+ * When the weights add up to zero, `total` must be zero too and every part is zero.
+ */
+export function allocateSigned(total: number, weights: readonly number[]): number[] {
+  let sumW = 0n;
+  for (const w of weights) sumW += BigInt(w);
+  if (sumW === 0n) {
+    if (total !== 0) throw new ValidationError("cannot split a non-zero amount over weights that add up to zero");
+    return weights.map(() => 0);
+  }
+  const flip = sumW < 0n ? -1n : 1n;
+  const sw = sumW * flip;
+  const t = BigInt(total) * flip;
+  const base: bigint[] = [];
+  const rem: bigint[] = [];
+  let given = 0n;
+  for (const w of weights) {
+    const p = t * BigInt(w) * flip;
+    const b = floorDiv(p, sw);
+    base.push(b);
+    rem.push(p - b * sw);
+    given += b;
+  }
+  let left = Number(t - given);
+  const order = weights.map((_, i) => i).sort((i, j) => {
+    const a = rem[i] as bigint;
+    const b = rem[j] as bigint;
+    return a === b ? i - j : a > b ? -1 : 1;
+  });
+  for (const i of order) {
+    if (left <= 0) break;
+    base[i] = (base[i] as bigint) + 1n;
+    left--;
+  }
+  return base.map((b) => Number(b) || 0);
+}

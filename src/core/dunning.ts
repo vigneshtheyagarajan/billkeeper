@@ -1,6 +1,6 @@
 import { ValidationError } from "../util/errors.js";
 import { DAY } from "../util/clock.js";
-import { asObject, fieldsOf, optEnum, reqArray, reqInt } from "../util/validate.js";
+import { asObject, optEnum, reqArray, reqInt } from "../util/validate.js";
 
 /** What happens to the subscription once every retry has failed. */
 export type FinalAction = "cancel" | "mark_unpaid" | "pause";
@@ -27,7 +27,7 @@ export function validateDunning(p: DunningPolicy): DunningPolicy {
 }
 
 export function parseDunningPolicy(body: unknown): DunningPolicy {
-  const o = fieldsOf(body, ["retryDays", "finalAction"]);
+  const o = asObject(body);
   const days = reqArray(o, "retryDays", 12).map((d, i) => {
     if (typeof d !== "number" || !(d > 0)) throw new ValidationError(`retryDays[${i}] must be a positive number of days`);
     return Math.round(d * DAY);
